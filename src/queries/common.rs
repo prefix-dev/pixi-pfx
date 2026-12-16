@@ -61,6 +61,7 @@ pub enum ChannelOrderByFieldField {
 #[cynic(schema_path = "schema.graphql", rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum ChannelOrderBySimilarityField {
     Name,
+    Path,
 }
 
 #[derive(cynic::Enum, Debug, Clone, Copy, PartialEq, Eq)]
@@ -174,6 +175,12 @@ pub struct PackageVariantInput {
 }
 
 // ── Shared Fragments ────────────────────────────────────────────────────────
+
+#[derive(cynic::QueryFragment, Debug, Clone, Serialize)]
+#[cynic(schema_path = "schema.graphql", graphql_type = "User")]
+pub struct UserLogin {
+    pub login: String,
+}
 
 #[derive(cynic::QueryFragment, Debug, Clone, Serialize)]
 #[cynic(schema_path = "schema.graphql")]

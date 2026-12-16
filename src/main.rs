@@ -98,7 +98,7 @@ async fn run(cli: &Cli) -> Result<CommandOutput, PfxError> {
                 ChannelCommand::DeleteNotice { .. } => OutputKind::BoolResult {
                     action: "Channel notice deleted.",
                 },
-                ChannelCommand::Delete { .. } => OutputKind::ChannelResult { action: "deleted" },
+                ChannelCommand::Delete { .. } => OutputKind::ChannelDeletion,
                 ChannelCommand::AddMember { .. } => {
                     OutputKind::ChannelMember { action: "added to" }
                 }
@@ -109,9 +109,6 @@ async fn run(cli: &Cli) -> Result<CommandOutput, PfxError> {
                 ChannelCommand::AddGitlabOidc { .. } => OutputKind::GitlabPublisher,
                 ChannelCommand::AddGoogleOidc { .. } => OutputKind::GooglePublisher,
                 ChannelCommand::DeleteOidc { .. } => OutputKind::OidcDeleted,
-                ChannelCommand::Transfer { .. } => OutputKind::ChannelResult {
-                    action: "transferred",
-                },
             };
             Ok(CommandOutput::new(val, kind))
         }

@@ -376,7 +376,7 @@ async fn wait_for_background_job(
         }
 
         match job.status {
-            BackgroundJobStatus::Completed => return Ok(job),
+            BackgroundJobStatus::Completed | BackgroundJobStatus::Skipped => return Ok(job),
             BackgroundJobStatus::CompletedWithErrors | BackgroundJobStatus::Failed => {
                 let details = serde_json::to_value(&job).ok();
                 return Err(PfxError::BackgroundJob {
@@ -411,6 +411,7 @@ fn background_job_progress(job: &BackgroundJob) -> String {
         BackgroundJobStatus::Completed => "completed",
         BackgroundJobStatus::CompletedWithErrors => "completed with errors",
         BackgroundJobStatus::Failed => "failed",
+        BackgroundJobStatus::Skipped => "skipped",
     };
     format!(
         "Job {}: {} ({}/{} processed, {} failed)",

@@ -56,6 +56,31 @@ type AffectedOwner {
 }
 
 """
+An account whose trusted publishers may publish to a channel: a GitHub
+user or organization, a GitLab namespace (with its subgroups), or a
+Google Cloud project.
+"""
+type AllowedPublisher {
+  provider: PublisherProvider!
+  """
+  GitHub login, GitLab namespace path (prefixed with the host for
+  instances other than gitlab.com, such as `gitlab.gnome.org/GNOME`),
+  or Google Cloud project ID.
+  """
+  name: String!
+}
+
+input AllowedPublisherInput {
+  provider: PublisherProvider!
+  """
+  GitHub login, GitLab namespace path (prefixed with the host for
+  instances other than gitlab.com, such as `gitlab.gnome.org/GNOME`),
+  or Google Cloud project ID.
+  """
+  name: String!
+}
+
+"""
 Summary statistics for all channels.
 """
 type AnalyticsSummary {
@@ -102,9 +127,44 @@ type ApiKeyResult {
   """
   accessMode: ChannelAccessMode!
   """
+  Whether this api key may add and remove trusted publishers.
+  """
+  trustedPublishing: Boolean!
+  """
+  Package names or globs this key may mutate.
+  """
+  packagePatterns: [String!]!
+  """
   The channel this api key is scoped to, if any.
   """
   channel: Channel
+}
+
+"""
+Whether the metadata read from a build's archive is available yet.
+
+Only builds of mirrors that read archives on download have a state; it is
+`null` for every other build, whose archive metadata was read when it was
+stored.
+"""
+enum ArchiveReadState {
+  """
+  Not read yet. The metadata is available after the build's first
+  download.
+  """
+  PENDING
+  """
+  A read of the stored archive has been requested but not completed.
+  """
+  QUEUED
+  """
+  Read from the archive.
+  """
+  READ
+  """
+  The archive could not be read.
+  """
+  FAILED
 }
 
 type Attestation {
@@ -150,8 +210,86 @@ type BackgroundJob {
   `{url, status, message?}` objects.
   """
   results: JSON
+  """
+  The exact stored Temporal workflow/run identifier.
+  """
+  workflowId: String
+  executionBackend: BackgroundJobExecutionBackend!
+  """
+  Operator-only Kubernetes identity. Never used to authorize execution.
+  """
+  kubernetesExecution: KubernetesExecution
+  """
+  Operator-only snapshot of the options actually used for this run.
+  """
+  effectiveRunOptions: JSON
+  """
+  Typed results of a mirror run. Redacted wherever `results` is redacted.
+  """
+  mirrorSummary: MirrorRunSummary
+  """
+  The steps of a mirror run's latest attempt and how far each is. `null`
+  for other job types and for runs recorded before steps were reported.
+  """
+  mirrorProgress: MirrorRunProgress
   createdAt: DateTime!
   completedAt: DateTime
+  """
+  The identity that submitted the job. `null` when no submitter was
+  recorded, or when the recorded trusted publisher no longer exists.
+  """
+  actor: BackgroundJobActor
+}
+
+"""
+A job is submitted either by a user or by a trusted publisher, never both.
+"""
+union BackgroundJobActor = BackgroundJobUserActor | BackgroundJobPublisherActor
+
+"""
+What runs a background job, and so how far its recorded status can be
+trusted.
+"""
+enum BackgroundJobExecutionBackend {
+  """
+  A Temporal workflow runs the job, and `workflowId` identifies the exact
+  run. For mirror jobs, the worker also fails a job whose workflow closed
+  without finishing it.
+  """
+  TEMPORAL
+  """
+  A process outside Temporal ran the job and reported its own progress,
+  e.g. a channel mirror launched by a Kubernetes CronJob. Nothing
+  reconciles these reports: an active status is only the last report and
+  may outlive a process that was killed. Never used to admit or block
+  other runs.
+  """
+  STANDALONE
+}
+
+type BackgroundJobPageResult {
+  items: [BackgroundJob!]!
+  total: Int!
+  pages: Int!
+  current: Int!
+}
+
+type BackgroundJobPublisherActor {
+  provider: String!
+  name: String!
+  """
+  The workflow run that minted the publishing token, for providers that
+  record one.
+  """
+  run: BackgroundJobPublisherRun
+}
+
+"""
+The workflow run that minted a trusted-publisher token.
+"""
+type BackgroundJobPublisherRun {
+  url: String!
+  number: String!
 }
 
 """
@@ -167,6 +305,7 @@ enum BackgroundJobStatus {
   """
   COMPLETED_WITH_ERRORS
   FAILED
+  SKIPPED
 }
 
 """
@@ -175,6 +314,71 @@ Type of a background job.
 enum BackgroundJobType {
   BATCH_DELETE_PACKAGES
   COPY_PACKAGES_FROM_URL
+  MIRROR_CHANNEL
+  DELETE_CHANNEL
+}
+
+type BackgroundJobUserActor {
+  """
+  The submitting user, or `null` when the account no longer exists.
+  """
+  user: User
+  """
+  Whether the user authenticated with an API key rather than a session.
+  """
+  usedApiKey: Boolean!
+}
+
+"""
+A billing account: what a user or a group is subscribed to, and what that
+subscription is being used for. Readable by the user it belongs to, by the
+Owners of the group it belongs to, and by site admins.
+"""
+type BillingAccount {
+  """
+  Opaque identifier. Stable for the life of the account; not derived
+  from any name.
+  """
+  id: ID!
+  """
+  The user or group this account bills for.
+  """
+  principal: Owner
+  """
+  The account's subscription, or null when it has never held one.
+  """
+  subscription: SubscriptionWithStripeDetails
+  """
+  Whether the account has a Stripe customer, which is what
+  `createPortalSession` needs. The customer and its invoices outlive any
+  subscription, so this stays true after the account leaves Stripe
+  billing.
+  """
+  hasStripeCustomer: Boolean!
+  """
+  The plan the account's subscription is on, with its quotas. Null
+  without a subscription.
+  """
+  plan: Plan
+  """
+  What the account currently uses against each quota of its plan. This
+  is actual usage only; the projected usage of a pending namespace move
+  is reported by the move's preview, not here.
+  """
+  usage: Usages!
+  """
+  The channels billed to this account, wherever they live: the ones in
+  the principal's own namespace, plus those of any namespace an admin
+  has pointed at it. This is what `usage` counts, but it lists only the
+  channels the caller may read: paying for a channel does not grant
+  access to it. Largest first unless ordered otherwise; pages of at most
+  fifty.
+  """
+  channels(filters: ChannelFilter, orderBy: ChannelOrderBy, limit: Int, page: Int): ChannelPageResult!
+  """
+  The plan change awaiting confirmation on this account, if any.
+  """
+  pendingPlanChange: PendingPlanChangeDetails
 }
 
 """
@@ -247,9 +451,36 @@ type Channel {
   """
   mirror: ChannelMirror
   """
+  Whether logged-in users can claim package names in this channel.
+  """
+  isCommunityChannel: Boolean!
+  """
+  The most package names one user can claim in a community channel.
+  """
+  communityPackageClaimLimit: Int!
+  """
+  The package names the current user claimed in this community channel.
+  Empty for anyone who isn't logged in.
+  """
+  myCommunityPackageClaims: [CommunityPackageClaim!]!
+  """
   CEP-6 notices published by this channel.
   """
   notices: [ChannelNotice!]!
+  """
+  Explicit detector registrations and their current publication eligibility.
+  """
+  virtualPackageDetectorSettings: ChannelVirtualPackageDetectorSettings!
+  """
+  Virtual package names declared by this detector's latest usable build.
+  Only channel editors can inspect metadata from hidden builds.
+  """
+  virtualPackageDetectorMetadata(detector: String!): [String!]!
+  """
+  Actual detector metadata publication attempts. Only channel editors can
+  inspect history; public channel access does not grant publication access.
+  """
+  virtualPackageDetectorPublicationHistory(first: Int, after: String): DetectorMetadataPublicationHistory!
   """
   Packages present in the channel.
   """
@@ -263,9 +494,44 @@ type Channel {
   """
   quarantines(filter: QuarantineFilter, limit: Int, page: Int): QuarantinePageResult!
   """
-  Channel Members
+  The channel's security log, newest first: package removals, yanks,
+  force replaces and repodata patches, and changes to
+  its members, trusted publishers and settings. Readable by whoever may
+  manage the channel's members: its owners and contributors, the Owners
+  and Admins of its organization, and site admins. `search` matches the
+  details and usernames, `actor` one username, and `createdAfter` and
+  `createdBefore` bound the time, the latter exclusive.
+
+  It starts after the channel last moved to another namespace: earlier
+  events belong to its previous owner, whose organization log keeps
+  them, and name that owner's members, publishers and channels.
   """
-  channelMembers: [ChannelMember!]!
+  securityEvents(
+    kinds: [String!]
+    search: String
+    actor: String
+    createdAfter: DateTime
+    createdBefore: DateTime
+    limit: Int
+    cursor: String
+  ): SecurityEventPage!
+  """
+  Job history for this channel, including completed and failed jobs.
+  Readable by whoever may delete packages in the channel.
+  """
+  backgroundJobs(
+    status: BackgroundJobStatus
+    jobType: BackgroundJobType
+    page: Int
+    limit: Int
+  ): BackgroundJobPageResult!
+  """
+  Channel members. Lists direct memberships by default; pass
+  `filter: { sources: [DIRECT, GROUP] }` to also include access
+  inherited from the group that owns the channel's namespace. Group
+  rows are only visible to callers who may manage channel members.
+  """
+  channelMembers(filter: ChannelMemberFilter): [ChannelMember!]!
   """
   Channel OIDC Publishers
   """
@@ -286,17 +552,60 @@ type Channel {
   """
   channelRelationOverrides: Channel
   """
+  This channel's own immutable package files setting. Its group may
+  turn it on for every channel; see `immutablePackageFilesSetByGroup`.
+  """
+  immutablePackageFiles: Boolean!
+  """
+  The group that makes this channel's published files immutable for all
+  of its channels, or null when it does not.
+  """
+  immutablePackageFilesSetByGroup: String
+  """
+  Whether the channel's `<name>-repodata-patches` package is applied to its
+  repodata. Mirrors follow their mirror configuration (`skipPatches`).
+  """
+  repodataPatchingEnabled: Boolean!
+  """
+  The noarch package whose `<subdir>/patch_instructions.json` files are
+  applied to this channel's repodata when `repodataPatchingEnabled` is
+  set: `<namespace>-repodata-patches` for a namespace's primary channel,
+  `<channel name>-repodata-patches` otherwise. `null` for mirrors, which
+  apply the upstream channel's patch package (see `skipPatches`).
+  """
+  repodataPatchPackageName: String
+  """
   Whether this channel accepts packages that require v3 repodata syntax.
   """
   allowV3Uploads: Boolean!
   """
-  Retrieve the total download count of packages for this channel
+  This channel's own upload policy. Its group's may be stricter; see
+  `effectiveUploadPolicy`.
   """
-  totalCount: [TopDownloadCountObject!]!
+  uploadPolicy: UploadPolicy!
   """
-  Retrieve the monthly download count for this channel
+  The upload policy in force: the stricter of the channel's and its
+  group's. The group's allowed accounts are only listed for those who
+  can manage the channel's trusted publishers.
   """
-  monthlyCount: [MonthlyDownloadCountObject!]!
+  effectiveUploadPolicy: EffectiveUploadPolicy!
+  """
+  IDs of this channel's trusted publishers that its group's allowed
+  publishers list refuses. They stay registered but cannot upload, so
+  the settings page can flag them. Empty for those who cannot manage the
+  channel's trusted publishers.
+  """
+  publishersOutsideGroupList: [String!]!
+  """
+  The ten most downloaded packages of this channel last month, added
+  together over `sources`. When `sources` includes `ANACONDA`, "last
+  month" is the newest month Anaconda has published for the channel.
+  """
+  totalCount(sources: [DownloadSource!]! = [PREFIX]): [TopDownloadCountObject!]!
+  """
+  Downloads of this channel per month, added together over `sources`
+  """
+  monthlyCount(sources: [DownloadSource!]! = [PREFIX]): [MonthlyDownloadCountObject!]!
   """
   Retrieve the daily channel size history.
   Returns the total size of the channel at the end of each day.
@@ -431,9 +740,19 @@ input ChannelFilter {
   Filter by the namespace that defines the channels' public identity.
   """
   namespace: StringFilter
+  """
+  Case-insensitive substring of the channel's path (`channelPath`) or
+  name, so it matches the namespace, the name, or both combined such as
+  "emscripten-forge/6x".
+  """
+  pathContains: String
   isPublic: Boolean
   hasOwner: Boolean
   hasMirror: Boolean
+  """
+  Include channels created at or after this UTC timestamp.
+  """
+  createdSince: DateTime
 }
 
 enum ChannelLifecycleAccess {
@@ -462,23 +781,35 @@ enum ChannelManageAccess {
   NONE
 }
 
-type ChannelMember {
+"""
+Someone with access to a channel, either through a direct membership or
+through the group that owns the channel's namespace.
+"""
+interface ChannelMember {
   """
-  The username of the channel member.
+  The user that holds the membership.
   """
-  username: String!
+  user: User!
   """
   The channel this membership belongs to.
   """
   channel: Channel!
   """
-  The type of role the channel member has.
+  The role the member has on the channel.
   """
   role: ChannelMemberRole!
+}
+
+"""
+Filter for `Channel.channelMembers`.
+"""
+input ChannelMemberFilter {
   """
-  Whether this member is the owner of the channel.
+  Which membership sources to list. Defaults to direct memberships
+  only. Group-derived memberships are only visible to callers who may
+  manage the channel's members.
   """
-  isOwner: Boolean!
+  sources: [ChannelMemberSource!]! = [DIRECT]
 }
 
 enum ChannelMemberRole {
@@ -488,11 +819,448 @@ enum ChannelMemberRole {
   MEMBER @deprecated(reason: "Use VIEWER instead")
 }
 
+"""
+Where a channel membership comes from.
+"""
+enum ChannelMemberSource {
+  """
+  A membership stored on the channel itself (`DirectChannelMember`).
+  """
+  DIRECT
+  """
+  Access inherited from the group that owns the channel's namespace
+  (`GroupChannelMember`).
+  """
+  GROUP
+}
+
 type ChannelMirror {
   """
   The url of the mirrored channel.
   """
   url: String!
+  """
+  Mirror configuration, visible only to subjects that may view job history.
+  """
+  settings: ChannelMirrorConfig
+  """
+  Most recent mirror run, visible wherever the containing channel is visible.
+
+  `errorMessage`, `results`, and `mirrorSummary` can contain internal URLs
+  and storage errors, so they are `null` unless the subject is a global
+  admin or may view the channel's job history, including mirror managers.
+  `kubernetesExecution` and `effectiveRunOptions` are always global-admin
+  only, including when a subject may view the channel's ordinary job history.
+  """
+  latestJob: BackgroundJob
+}
+
+type ChannelMirrorConfig {
+  channelName: String!
+  """
+  The canonical public path of the mirrored channel; accepted by every
+  `channelName` argument.
+  """
+  channelPath: String!
+  url: String!
+  selection: ChannelMirrorSelection!
+  matchspecs: [String!]!
+  subdirs: [String!]!
+  fetchMode: ChannelMirrorFetchMode!
+  skipPatches: Boolean!
+  """
+  How the mirrored channel serves downloads; a channel setting.
+  """
+  downloadDelivery: DownloadDelivery!
+  prune: Boolean!
+  """
+  New builds are stored from their upstream record; their archive
+  metadata is read after the first download. Fixed at creation.
+  """
+  readArchivesOnDownload: Boolean!
+  enabled: Boolean!
+  cronSchedule: String
+  configVersion: Int!
+  latestJob: BackgroundJob
+  """
+  When the channel's deletion started, if it is being deleted. Mirror
+  changes and runs are refused meanwhile.
+  """
+  deletingAt: DateTime
+  createdAt: DateTime!
+  updatedAt: DateTime!
+  """
+  Last requested coverage check. Loading settings never scans the catalog.
+  """
+  cacheCoverage: MirrorCacheCoverage
+  """
+  Live schedule state from Temporal, including the next run time. This
+  is how a saved cron expression can be previewed.
+  """
+  schedule: MirrorScheduleStatus!
+}
+
+enum ChannelMirrorFetchMode {
+  NONE
+  EAGER
+  PULL_THROUGH
+}
+
+enum ChannelMirrorSelection {
+  FULL
+  SELECTIVE
+}
+
+"""
+Deployment-wide limits on channel mirroring and package storage.
+"""
+enum ChannelMirroringPolicy {
+  FULL
+  METADATA_ONLY
+  DISABLED
+}
+
+"""
+Which kind of principal backs a namespace.
+"""
+enum ChannelNamespaceKind {
+  USER
+  GROUP
+}
+
+"""
+Who reaches the channel before and after.
+"""
+type ChannelNamespaceMoveAccess {
+  """
+  Direct `channel_member` rows. These are keyed on the channel and are
+  unaffected by the move.
+  """
+  directMemberships: [ChannelNamespaceMoveMembership!]!
+  directMembershipCount: Int!
+  """
+  Principals that reach the channel only through the source namespace.
+  """
+  inheritedAccessLost: [ChannelNamespaceMoveInheritedAccess!]!
+  inheritedAccessLostCount: Int!
+  """
+  Principals that would reach the channel through the target namespace.
+  """
+  inheritedAccessGained: [ChannelNamespaceMoveInheritedAccess!]!
+  inheritedAccessGainedCount: Int!
+}
+
+"""
+Which account pays before and after, and what that costs the target.
+"""
+type ChannelNamespaceMoveBilling {
+  """
+  The account billed for the channel today.
+  """
+  currentAccount: Owner
+  """
+  The account that would be billed afterwards: a user namespace bills to
+  that user, a group namespace to the group's payer.
+  """
+  targetAccount: Owner
+  """
+  Whether this move creates billed growth requiring admission.
+  """
+  billingAdmissionRequired: Boolean!
+  """
+  Whether required billed-growth admission was checked. This is false for
+  a genuine payer-preserving no-op.
+  """
+  billingAdmissionChecked: Boolean!
+  """
+  Whether required admission succeeded; null when admission was not needed.
+  """
+  billingAdmissionSatisfied: Boolean
+  """
+  Why required billed-growth admission was refused, including when no
+  payer exists against which the required check can run.
+  """
+  billingAdmissionRefusal: String
+  """
+  Bytes the channel brings with it.
+
+  This is the channel's size, which is what moves. It is not necessarily
+  what the target account gains: a channel already billed to that account
+  stays billed to it, so the move costs it nothing. Compare `quotas`.
+  """
+  transferredSize: Int!
+  """
+  Complete constraint inventory applicable to this move's target billing
+  change. It includes unqualified rows and affected visibility scopes for
+  CHANNELS, STORAGE, and MEMBERS, with explicit configured/unlimited
+  policy state, actual current/projected usage, and verdicts. PACKAGE_SIZE
+  and GROUP_MEMBERS are absent because moving an existing channel changes
+  neither measured value.
+
+  Convenient target-account alias for `quotaForecast.accounts` rows. It
+  is derived from the same forecast and never replaces the complete result.
+  """
+  quotas: [QuotaProjection!]!
+  """
+  Reusable forecast output containing every affected billing account,
+  including both source releases and target growth.
+  """
+  quotaForecast: QuotaForecast!
+}
+
+"""
+State attached to the channel, and derived data the move invalidates.
+"""
+type ChannelNamespaceMoveDerivedState {
+  """
+  Trusted publisher grants. They are keyed on the channel id, so they
+  follow it and keep working under the new path.
+  """
+  trustedPublisherCount: Int!
+  """
+  The CEP-0042 `base` relation this channel declares. Its rendered
+  reference is relative to this channel's path depth, so it changes
+  whenever the primary status does.
+  """
+  channelRelationBasePath: String
+  """
+  The CEP-0042 `overrides` relation this channel declares.
+  """
+  channelRelationOverridesPath: String
+  """
+  Channels that declare this one as a relation. Their repodata embeds a
+  path to it and has to be rebuilt.
+  """
+  dependentChannelPaths: [String!]!
+  dependentChannelCount: Int!
+  """
+  Every channel whose repodata and shard indexes have to be rebuilt.
+  """
+  reindexedChannelPaths: [String!]!
+  """
+  The subdirs rebuilt for the moved channel.
+  """
+  reindexedSubdirs: [String!]!
+}
+
+"""
+One condition the move runs into.
+"""
+type ChannelNamespaceMoveFinding {
+  code: ChannelNamespaceMoveFindingCode!
+  severity: ChannelNamespaceMoveSeverity!
+  """
+  Human-readable detail. Read the `code` to branch on, not this.
+  """
+  message: String!
+  resolution: ChannelNamespaceMoveResolution!
+}
+
+"""
+The condition a finding reports. Codes are stable; the message is not.
+"""
+enum ChannelNamespaceMoveFindingCode {
+  """
+  The channel already lives in the requested namespace.
+  """
+  ALREADY_IN_TARGET_NAMESPACE
+  """
+  Mirrored channels are managed by their upstream and cannot be moved.
+  """
+  CHANNEL_IS_MIRRORED
+  """
+  Another channel in the target namespace already uses this local name.
+  """
+  LOCAL_NAME_CONFLICT
+  """
+  The target namespace already has a primary channel.
+  """
+  TARGET_NAMESPACE_HAS_PRIMARY
+  """
+  The existing target primary would be demoted to its scoped path.
+  """
+  EXISTING_PRIMARY_DEMOTED
+  """
+  The source namespace's bare path is left unclaimed by the move.
+  """
+  SOURCE_NAMESPACE_LOSES_PRIMARY
+  """
+  A public channel cannot live in a private group's namespace.
+  """
+  PUBLIC_CHANNEL_IN_PRIVATE_GROUP
+  """
+  The target namespace has no billing account to move the channel onto.
+  """
+  TARGET_BILLING_OWNER_MISSING
+  """
+  The target's billing account cannot pay for the channel.
+  """
+  TARGET_BILLING_OWNER_CANNOT_PAY
+  """
+  A quota on the target account would be exceeded after the move.
+  """
+  QUOTA_EXCEEDED
+}
+
+"""
+Canonical paths and primary-channel status on both sides.
+"""
+type ChannelNamespaceMoveIdentity {
+  """
+  The channel's local name, which the move does not change.
+  """
+  localName: String!
+  currentPath: String!
+  """
+  Where the channel would be served from, assuming the request's
+  `makePrimary`.
+  """
+  resultingPath: String!
+  currentNamespace: ChannelNamespaceMoveNamespace!
+  targetNamespace: ChannelNamespaceMoveNamespace!
+  isPrimaryInCurrentNamespace: Boolean!
+  becomesPrimaryInTargetNamespace: Boolean!
+  """
+  The channel currently holding the target namespace's bare path.
+  """
+  targetNamespacePrimaryPath: String
+  """
+  Where that channel ends up if the move demotes it.
+  """
+  demotedPrimaryPath: String
+  """
+  The target-namespace channel already using this local name.
+  """
+  conflictingChannelPath: String
+  """
+  Whether the source namespace's bare path is left unclaimed.
+  """
+  sourceNamespaceLosesPrimary: Boolean!
+}
+
+"""
+A principal whose access to the channel changes because the namespace does.
+"""
+type ChannelNamespaceMoveInheritedAccess {
+  userName: String!
+  """
+  The role in the namespace's group. A user-backed namespace has exactly
+  one principal, reported as `OWNER`.
+  """
+  namespaceRole: GroupMemberRole!
+  """
+  What that namespace role grants on a channel in the namespace.
+  """
+  channelRole: ChannelMemberRole!
+  """
+  Whether a direct channel membership survives the move regardless, in
+  which case this principal keeps that role rather than losing access.
+  """
+  retainsDirectMembership: Boolean!
+}
+
+"""
+A direct channel membership, which the move leaves untouched.
+"""
+type ChannelNamespaceMoveMembership {
+  userName: String!
+  role: ChannelMemberRole!
+}
+
+"""
+One side of the move.
+"""
+type ChannelNamespaceMoveNamespace {
+  """
+  Normalized namespace name, as it appears in a channel path.
+  """
+  name: String!
+  kind: ChannelNamespaceKind!
+  """
+  Group visibility. Null for a user-backed namespace, which is never a
+  private container the way a group is.
+  """
+  isPublic: Boolean
+  """
+  Whether the principal has an `owner` row yet. A namespace that has
+  never held a channel or paid for anything does not.
+  """
+  hasOwnerRecord: Boolean!
+}
+
+"""
+The full answer.
+"""
+type ChannelNamespaceMovePreview {
+  """
+  Fingerprint of apply-precondition facts.
+
+  Hand it back to apply, which recomputes it under its own locks and
+  refuses a mismatch. It fingerprints apply-precondition identity,
+  visibility, ownership, primary-conflict, and mirror facts. Advisory
+  usage, membership/access, and derived/reindex facts are excluded; apply
+  re-derives them under its transaction and WEB-365 refreshes after
+  success.
+  """
+  token: String!
+  previewedAt: DateTime!
+  """
+  Whether the move has no blocking findings. Quota overages do not block:
+  a site admin may exceed a configured ceiling.
+  """
+  canApply: Boolean!
+  findings: [ChannelNamespaceMoveFinding!]!
+  identity: ChannelNamespaceMoveIdentity!
+  billing: ChannelNamespaceMoveBilling!
+  access: ChannelNamespaceMoveAccess!
+  derivedState: ChannelNamespaceMoveDerivedState!
+}
+
+"""
+What the caller can do about a finding.
+"""
+enum ChannelNamespaceMoveResolution {
+  """
+  Nothing the caller can pass; the conflicting state has to change first.
+  """
+  UNAVAILABLE
+  """
+  Re-request with `replaceExistingPrimary: true` to demote the target's
+  current primary to its scoped path.
+  """
+  REPLACE_EXISTING_PRIMARY
+  """
+  Re-request with `makePrimary: false` to land the channel at
+  `namespace/name` and leave the target's bare path alone.
+  """
+  MOVE_AS_SCOPED_CHANNEL
+  """
+  Make the channel private before moving it into a private group.
+  """
+  MAKE_CHANNEL_PRIVATE
+  """
+  Give the target namespace a billing account that holds a payable plan.
+  """
+  FIX_TARGET_BILLING
+  """
+  A site admin may apply the move past a configured ceiling; the
+  subscription requirement still applies.
+  """
+  ADMIN_QUOTA_OVERRIDE
+}
+
+"""
+Whether a finding stops the move or merely qualifies it.
+"""
+enum ChannelNamespaceMoveSeverity {
+  """
+  The move cannot be applied while this holds.
+  """
+  BLOCKER
+  """
+  The move can be applied; this is a consequence the reviewer should see.
+  """
+  WARNING
 }
 
 type ChannelNotice {
@@ -548,6 +1316,12 @@ Properties by which channel connections can be ordered.
 """
 enum ChannelOrderBySimilarityField {
   NAME
+  """
+  The channel's namespace and name together: exact `channelPath` or
+  `namespace/name` matches first, then an exact namespace or name, then
+  paths starting with the term, then by similarity.
+  """
+  PATH
 }
 
 type ChannelPageResult {
@@ -588,6 +1362,59 @@ type ChannelStats {
   channel: Channel!
 }
 
+type ChannelVirtualPackageDetectorSettings {
+  source: VirtualPackageDetectorSource!
+  canEdit: Boolean!
+  registrations: [VirtualPackageDetectorRegistration!]!
+  publication: DetectorMetadataPublication!
+}
+
+"""
+A package name the current user claimed in a community channel.
+"""
+type CommunityPackageClaim {
+  """
+  The normalized package name.
+  """
+  packageName: String!
+  """
+  When the name was claimed.
+  """
+  createdAt: DateTime!
+  """
+  The GitHub workflows that can upload this package.
+  """
+  publishers: [CommunityPackagePublisher!]!
+}
+
+"""
+A GitHub workflow that can upload a claimed package.
+"""
+type CommunityPackagePublisher {
+  id: UUID!
+  repositoryOwner: String!
+  repositoryName: String!
+  workflowFilename: String!
+  """
+  Empty when any environment is accepted.
+  """
+  environment: String!
+}
+
+"""
+A GitHub Actions workflow to connect to a claimed name.
+"""
+input CommunityWorkflowInput {
+  repositoryOwner: String!
+  repositoryName: String!
+  workflowFilename: String!
+  """
+  The GitHub environment the job must run in. Empty or absent accepts
+  any environment.
+  """
+  environment: String
+}
+
 """
 One package-file URL to copy into a channel.
 """
@@ -623,6 +1450,109 @@ The input/output is a string in RFC3339 format.
 """
 scalar DateTime
 
+type DeleteChannelResult {
+  """
+  The channel being deleted, as it was before the deletion started.
+  """
+  channel: Channel!
+  """
+  The job deleting the channel. Its creator can follow its progress
+  with `backgroundJob(id)` while the channel is hidden and after it
+  is gone.
+  """
+  backgroundJob: BackgroundJob!
+}
+
+type DeleteGroupResult {
+  deleted: Boolean!
+  blockers: [GroupDeletionBlocker!]!
+}
+
+enum DetectorMetadataExecutionState {
+  RUNNING
+  FAILED
+  INTERRUPTED
+}
+
+enum DetectorMetadataFreshness {
+  UP_TO_DATE
+  OUT_OF_DATE
+  UNKNOWN
+}
+
+type DetectorMetadataPublication {
+  freshness: DetectorMetadataFreshness!
+  execution: DetectorMetadataExecutionState
+  lastPublishedAt: DateTime
+  lastAttemptId: ID
+  error: String
+  canRetry: Boolean!
+  targets: [DetectorMetadataPublicationTarget!]!
+}
+
+enum DetectorMetadataPublicationAttemptStatus {
+  RUNNING
+  SUCCEEDED
+  FAILED
+  INTERRUPTED
+}
+
+enum DetectorMetadataPublicationFormat {
+  JSON
+  SHARD_INDEX
+}
+
+type DetectorMetadataPublicationHistory {
+  entries: [DetectorMetadataPublicationHistoryEntry!]!
+  pageInfo: DetectorMetadataPublicationHistoryPageInfo!
+}
+
+"""
+Actual activity attempts, not saves or workflow dispatches. Temporal identifiers
+are deliberately not part of this API, even for authorized channel managers.
+"""
+type DetectorMetadataPublicationHistoryEntry {
+  cursor: String!
+  subdir: String!
+  format: DetectorMetadataPublicationFormat!
+  status: DetectorMetadataPublicationAttemptStatus!
+  metadata: JSON
+  metadataHash: String
+  startedAt: DateTime!
+  finishedAt: DateTime
+  error: String
+}
+
+type DetectorMetadataPublicationHistoryPageInfo {
+  hasNextPage: Boolean!
+  endCursor: String
+}
+
+type DetectorMetadataPublicationTarget {
+  subdir: String!
+  format: DetectorMetadataPublicationFormat!
+  freshness: DetectorMetadataFreshness!
+  execution: DetectorMetadataExecutionState
+  lastPublishedAt: DateTime
+  lastAttemptId: ID
+  error: String
+}
+
+type DirectChannelMember implements ChannelMember {
+  """
+  The user that holds the membership.
+  """
+  user: User!
+  """
+  The channel this membership belongs to.
+  """
+  channel: Channel!
+  """
+  The role the member has on the channel.
+  """
+  role: ChannelMemberRole!
+}
+
 """
 A bucket in a distribution histogram.
 """
@@ -646,11 +1576,51 @@ enum DownloadCountAggregate {
 }
 
 type DownloadCountObject {
+  """
+  The first day of the month, or 1970-01-01 when aggregated by date.
+  """
   date: NaiveDate!
   count: Int!
   version: String!
+  """
+  Always null: Python versions are no longer stored.
+  """
   python: String
   platform: String
+}
+
+"""
+How the repo server hands out a channel's packages and repodata.
+"""
+enum DownloadDelivery {
+  """
+  Redirect clients to the CDN or a presigned storage URL.
+  """
+  REDIRECT
+  """
+  Serve every download through the repo server, so clients never need
+  to reach the CDN or storage. Costs repo server bandwidth.
+  """
+  DIRECT
+}
+
+"""
+Where download counts come from. Passing several sources to a field adds
+their counts together, over only the months Anaconda has published for the
+channel: Anaconda publishes each month after it ends, and other months
+would only count prefix.dev. Channels without any Anaconda downloads keep
+every month.
+"""
+enum DownloadSource {
+  """
+  Downloads served by prefix.dev.
+  """
+  PREFIX
+  """
+  Downloads from anaconda.org, published by Anaconda a month after each
+  month ends.
+  """
+  ANACONDA
 }
 
 """
@@ -669,115 +1639,21 @@ type E2ePoolUser {
   channel: Channel!
 }
 
-type Environment {
-  """
-  The name of the environment
-  """
-  name: String!
-  """
-  The name of the environment
-  """
-  summary: String!
-  """
-  The owner of the environment
-  """
-  owner: Owner!
-  """
-  The url to download the conda lock file from
-  """
-  condaLockUrl: String
-  """
-  All the versions of the environment
-  """
-  versions(limit: Int, page: Int): EnvironmentVersionPageResult!
-}
-
-type EnvironmentPageResult {
-  """
-  The items on this page
-  """
-  page: [Environment!]!
-  """
-  The current page index
-  """
-  current: Int!
-  """
-  The total number of pages given the limit
-  """
-  pages: Int!
-  """
-  The total number of items
-  """
-  totalCount: Int!
-}
-
-input EnvironmentRequest {
-  channels: [String!]!
-  dependencies: [String!]!
-}
-
 """
-Represents the specific version of an environment. Different versions can exist for the same
-environment name. And represent different versions of the same environment.
+The policy in force for a channel: the stricter of the channel's own and
+its group's.
 """
-type EnvironmentVersion {
+type EffectiveUploadPolicy {
+  policy: UploadPolicy!
   """
-  The datetime this version was created
+  The group whose setting this is, or null when it is the channel's own.
   """
-  createdAt: DateTime!
+  setByGroup: String
   """
-  List of channels that are used as a lookup for the packages
+  The accounts the group allows trusted publishers from. Empty when the
+  group allows any trusted publisher.
   """
-  channels: [String!]!
-  """
-  List of platforms to create this version of the environment
-  """
-  platforms: [String!]!
-  """
-  Specs for solved package, these are the packages you want to have
-  included in your environment
-  """
-  specs: [String!]!
-  """
-  The globally unique identifier for this environment version. This can be used to reference
-  this specific environment version.
-  """
-  id: String!
-  """
-  The datetime the solved environment was created
-  """
-  solvedAt: DateTime
-  """
-  The url to download the conda lock file from
-  """
-  condaLockUrl: String
-  """
-  Potential errors encountered when resolving the environment
-  """
-  solveError: String
-  """
-  The environment to which this version belongs
-  """
-  environment: Environment!
-}
-
-type EnvironmentVersionPageResult {
-  """
-  The items on this page
-  """
-  page: [EnvironmentVersion!]!
-  """
-  The current page index
-  """
-  current: Int!
-  """
-  The total number of pages given the limit
-  """
-  pages: Int!
-  """
-  The total number of items
-  """
-  totalCount: Int!
+  groupAllowedPublishers: [AllowedPublisher!]!
 }
 
 type FulcioCertificate {
@@ -807,6 +1683,28 @@ type FulcioExtensionsType {
   sourceRepositoryVisibilityAtSigning: String
 }
 
+type GithubOrganization {
+  installationId: ID!
+  login: String!
+  memberCount: Int!
+  lastSyncedAt: DateTime
+  """
+  GitHub suspended the App's installation; its member list stays as of
+  the last sync until it is unsuspended.
+  """
+  suspended: Boolean!
+  """
+  Members the last sync could not add because the group's member
+  limit was reached.
+  """
+  skippedForQuota: Int!
+  """
+  Synced members no other connected organization covers: they are
+  removed from the group when this organization is disconnected.
+  """
+  membersLosingAccess: Int!
+}
+
 type GithubPublisher implements Publisher {
   id: String!
   """
@@ -834,12 +1732,76 @@ type GithubPublisher implements Publisher {
   """
   environment: String!
   """
+  The numeric ID of the repository that is allowed to publish: the one
+  entered when the publisher was added, else the one of the first token
+  it accepted. Null until then.
+  """
+  repositoryId: String
+  """
+  Whether `repositoryId` was recorded from the first token rather than
+  entered when the publisher was added
+  """
+  repositoryIdPinnedOnFirstUse: Boolean!
+  """
   The channel access granted to this publisher
   """
   accessMode: ChannelAccessMode!
+  packagePatterns: [String!]!
+}
+
+"""
+A team of a connected GitHub organization, read live from GitHub.
+"""
+type GithubTeam {
+  id: ID!
+  slug: String!
+  name: String!
+}
+
+type GithubTeamRole {
+  teamId: ID!
+  teamSlug: String!
+  installationId: ID!
+  organizationLogin: String!
+  role: GroupMemberRole!
+}
+
+type GithubUploadPublisher implements UploadPublisher {
+  kind: UploadPublisherKind!
+  claims: JSON!
+  repositoryOwner: String
+  repositoryName: String
+  workflowFilename: String
+  environment: String
+}
+
+"""
+A GitLab instance whose CI tokens prefix.dev accepts.
+"""
+enum GitlabInstance {
+  """
+  `https://gitlab.com`
+  """
+  GITLAB_COM
+  """
+  `https://gitlab.gnome.org`
+  """
+  GITLAB_GNOME_ORG
+  """
+  `https://invent.kde.org`
+  """
+  INVENT_KDE_ORG
+  """
+  `https://gitlab.freedesktop.org`
+  """
+  GITLAB_FREEDESKTOP_ORG
 }
 
 type GitlabPublisher implements Publisher {
+  """
+  The GitLab instance the project lives on
+  """
+  instance: GitlabInstance!
   id: String!
   """
   When the OIDC publisher was created
@@ -869,6 +1831,16 @@ type GitlabPublisher implements Publisher {
   The channel access granted to this publisher
   """
   accessMode: ChannelAccessMode!
+  packagePatterns: [String!]!
+}
+
+type GitlabUploadPublisher implements UploadPublisher {
+  kind: UploadPublisherKind!
+  claims: JSON!
+  namespace: String
+  project: String
+  workflowFilepath: String
+  environment: String
 }
 
 type GooglePublisher implements Publisher {
@@ -893,9 +1865,21 @@ type GooglePublisher implements Publisher {
   The channel access granted to this publisher
   """
   accessMode: ChannelAccessMode!
+  packagePatterns: [String!]!
+}
+
+type GoogleUploadPublisher implements UploadPublisher {
+  kind: UploadPublisherKind!
+  claims: JSON!
+  email: String
+  subject: String
 }
 
 type Group implements Owner {
+  """
+  Immutable group identifier, unchanged when the group is renamed.
+  """
+  id: ID!
   """
   Unique group name used to identify the group.
   """
@@ -913,6 +1897,23 @@ type Group implements Owner {
   """
   isPublic: Boolean!
   """
+  Whether members need two-factor authentication. Members without a
+  second factor keep their membership but hold no role in the group, and
+  no access through it, until they enroll.
+  """
+  requireTwoFactor: Boolean!
+  """
+  Which credentials may upload to the group's channels. A channel can
+  only be stricter.
+  """
+  uploadPolicy: UploadPolicy!
+  """
+  Accounts whose trusted publishers may publish to the group's
+  channels. Empty allows any. Only members see the list: it names the
+  organization's CI accounts.
+  """
+  allowedPublishers: [AllowedPublisher!]!
+  """
   Date when the group was created.
   """
   createdAt: DateTime!
@@ -927,9 +1928,290 @@ type Group implements Owner {
   """
   viewerIsMember: Boolean!
   """
+  Whether the current credential may create a channel in this group's
+  namespace.
+  """
+  canCreateChannel: Boolean!
+  """
   Whether the current credential may update group metadata.
   """
   canUpdateMetadata: Boolean!
+  """
+  Whether the current credential may add, remove, or change group
+  members.
+  """
+  canManageMembers: Boolean!
+  """
+  Whether the current credential may act on the group's billing
+  account: accept a plan for it, and see what it holds.
+  """
+  canManageBilling: Boolean!
+  """
+  Whether the current credential may delete this group once its lifecycle
+  blockers have been cleared.
+  """
+  canDelete: Boolean!
+  """
+  The group's GitHub organization sync. Readable by Owners and site
+  admins; null while a site admin has not enabled it for the group.
+  """
+  githubSync: GroupGithubSync
+  """
+  Teams of a connected GitHub organization, read live from GitHub, to
+  pick from when mapping teams to roles. Owners and site admins only.
+  """
+  githubTeams(installationId: ID!): [GithubTeam!]!
+  """
+  Whether the published files of every channel in the group are
+  immutable, whatever each channel's own setting.
+  """
+  immutablePackageFiles: Boolean!
+  """
+  Group members. Readable by Owners, site admins, and granted machine clients.
+  """
+  members: [GroupMember!]!
+  """
+  The organization's security log, newest first: its member and
+  settings changes, and the package and settings events of the channels
+  in its namespace, including channels it has since deleted or moved
+  away. Readable by Owners, Admins and site admins. `search` matches the
+  details and usernames, `actor` one username, and `createdAfter` and
+  `createdBefore` bound the time, the latter exclusive.
+  """
+  securityEvents(
+    kinds: [String!]
+    search: String
+    actor: String
+    createdAfter: DateTime
+    createdBefore: DateTime
+    limit: Int
+    cursor: String
+  ): SecurityEventPage!
+  """
+  The group billing account's subscription. Readable by site admins and
+  by whoever may manage the group's billing.
+  """
+  subscription: SubscriptionWithStripeDetails
+  """
+  The group billing account's quota usage statistics. Readable by site
+  admins and by whoever may manage the group's billing.
+  """
+  usage: Usages!
+  """
+  The account this group bills to: the group's own once it holds a
+  subscription, which is every group created through `createGroup`;
+  a user's for a namespace generated from that user's legacy channel,
+  or one a site admin has retargeted. `principal` says which. Null when
+  the caller may not act on that account, and for a group nobody pays
+  for.
+  """
+  billingAccount: BillingAccount
+}
+
+enum GroupCapability {
+  CREATE_CHANNEL
+  UPDATE_METADATA
+  MANAGE_MEMBERS
+  CHANGE_VISIBILITY
+  SELECT_PRIMARY_CHANNEL
+  MANAGE_BILLING
+  DELETE_GROUP
+}
+
+type GroupChannelMember implements ChannelMember {
+  """
+  The user that holds the group membership.
+  """
+  user: User!
+  """
+  The channel this membership belongs to.
+  """
+  channel: Channel!
+  """
+  The channel role granted by the group role.
+  """
+  role: ChannelMemberRole!
+  """
+  The role in the namespace group that grants this access.
+  """
+  groupRole: GroupMemberRole!
+}
+
+type GroupDeletionBlocker {
+  kind: GroupDeletionBlockerKind!
+  count: Int!
+  message: String!
+}
+
+enum GroupDeletionBlockerKind {
+  CHANNELS
+  BILLING_DEPENDENTS
+  ACTIVE_SUBSCRIPTION
+  PENDING_PLAN_CHANGES
+  CHECKOUT_SESSIONS
+}
+
+input GroupFilter {
+  or: [GroupFilter!]
+  and: [GroupFilter!]
+  name: StringFilter
+  """
+  Restrict by immutable group ID, e.g. `{ gt: $after }` to page through
+  groups ordered by `ID`.
+  """
+  id: GroupIdFilter
+  """
+  Restrict to public or to private groups.
+  """
+  isPublic: Boolean
+  """
+  Restrict to groups whose name or display name contains this text,
+  ignoring case and surrounding whitespace.
+  """
+  search: String
+  """
+  Restrict to groups holding at least one membership in one of these
+  roles, regardless of who holds it. Use `viewerIsMember` to filter by
+  the current user's own direct membership.
+  """
+  hasMemberWithRole: [GroupMemberRole!]
+  """
+  Restrict to groups where the user with this stable ID, the value
+  `GroupMember.subject` returns, holds a direct membership in any role.
+  Only site admins and machine clients granted `group:members:read` may
+  use it; any other caller gets an error, never a narrowed page.
+  """
+  hasMember: UUID
+  """
+  Restrict to groups where the current user holds a direct membership.
+  False selects groups where the current user has no direct membership.
+  """
+  viewerIsMember: Boolean
+  """
+  Restrict to groups where the current credential has every listed
+  capability. Credential kind and operation-specific scopes are applied
+  in addition to the group relationship.
+  """
+  viewerCan: [GroupCapability!]
+}
+
+"""
+A group's GitHub organization sync, as its Owners see it.
+"""
+type GroupGithubSync {
+  """
+  Whether members of the connected GitHub organizations join the group.
+  """
+  autoJoin: Boolean!
+  """
+  Whether this deployment has the GitHub App configured, so an
+  organization can be connected.
+  """
+  canConnect: Boolean!
+  organizations: [GithubOrganization!]!
+  teamRoles: [GithubTeamRole!]!
+  """
+  Members of the connected organizations who would be in the group
+  with auto-join on, but are not members yet.
+  """
+  wouldJoin: Int!
+  """
+  Members of the connected organizations who have not linked their
+  GitHub account to prefix.dev yet; they join when they do.
+  """
+  notLinked: Int!
+}
+
+"""
+Bounds on a group's immutable ID, in the decimal form `Group.id` returns.
+"""
+input GroupIdFilter {
+  """
+  Only groups whose ID is strictly greater than this one.
+  """
+  gt: ID
+}
+
+type GroupMember {
+  """
+  The member's stable OIDC subject, unchanged when their username changes.
+  """
+  subject: UUID!
+  """
+  The user that is a member of the group.
+  """
+  user: User!
+  """
+  The role the member has in the group.
+  """
+  role: GroupMemberRole!
+  """
+  Whether the member has a second factor (security key or
+  authenticator app). In a group that requires two-factor
+  authentication, members without one hold no role until they enroll.
+  """
+  hasTwoFactor: Boolean!
+  """
+  Whether the member joined through the group's GitHub organization
+  sync, which manages their role and removes them when they leave the
+  GitHub organization. Changing their role by hand stops that.
+  """
+  syncedFromGithub: Boolean!
+}
+
+enum GroupMemberRole {
+  OWNER
+  ADMIN
+  MEMBER
+}
+
+input GroupOrderBy @oneOf {
+  byField: GroupOrderByField
+  bySimilarity: GroupOrderBySimilarity
+}
+
+input GroupOrderByField {
+  direction: OrderDirection! = ASC
+  field: GroupOrderByFieldField!
+}
+
+enum GroupOrderByFieldField {
+  """
+  Immutable group ID; stable for keyset paging with the `id` filter.
+  """
+  ID
+  NAME
+  CREATED_AT
+  UPDATED_AT
+}
+
+"""
+Orders groups by how well their name or display name matches a search
+term: exact matches first, then names starting with the term, then by
+similarity.
+"""
+input GroupOrderBySimilarity {
+  direction: OrderDirection! = DESC
+  matches: String!
+}
+
+type GroupPageResult {
+  """
+  The items on this page
+  """
+  page: [Group!]!
+  """
+  The current page index
+  """
+  current: Int!
+  """
+  The total number of pages given the limit
+  """
+  pages: Int!
+  """
+  The total number of items
+  """
+  totalCount: Int!
 }
 
 type GroupedMonthlyCount {
@@ -998,6 +2280,15 @@ A scalar that can represent any JSON value.
 """
 scalar JSON
 
+type KubernetesExecution {
+  namespace: String!
+  jobName: String!
+  jobUid: String!
+  podName: String!
+  podUid: String!
+  cluster: String
+}
+
 """
 Type of resource being limited
 """
@@ -1007,6 +2298,200 @@ enum LimitEntityType {
   MEMBERS
   PACKAGE_SIZE
   GROUP_MEMBERS
+}
+
+"""
+A machine client: an OAuth app acting as itself, with no user behind the token.
+"""
+type MachineClientViewer {
+  """
+  The OAuth app's client ID.
+  """
+  clientId: String!
+  """
+  The machine permission scopes the access token carries, sorted.
+  """
+  scopes: [String!]!
+}
+
+"""
+Something an OAuth app acting as itself may be allowed to do.
+"""
+type MachinePermission {
+  """
+  The OAuth scope, e.g. `group:members:read`.
+  """
+  scope: String!
+  title: String!
+  description: String!
+  """
+  What the permission applies to, e.g. `group`.
+  """
+  resource: String!
+}
+
+type MirrorCacheCoverage {
+  checking: Boolean!
+  failed: Boolean!
+  snapshot: MirrorCacheSnapshot
+}
+
+type MirrorCacheSnapshot {
+  checkedAt: DateTime!
+  variants: Int!
+  cachedVariants: Int!
+  archiveBytes: Int!
+  cachedBytes: Int!
+  unknownSizes: Int!
+}
+
+"""
+Package archives copied into storage. Archives already stored are not
+counted.
+"""
+type MirrorRunCopyCounts {
+  archives: Int!
+  bytes: Int!
+}
+
+type MirrorRunProgress {
+  """
+  Every step of the run, in execution order.
+  """
+  steps: [MirrorRunStep!]!
+  """
+  Whether the run copies package archives into storage; `false` when it
+  only updates their metadata. `null` for runs that did not report it.
+  """
+  storesArchives: Boolean
+}
+
+type MirrorRunStep {
+  kind: MirrorRunStepKind!
+  state: MirrorRunStepState!
+  startedAt: DateTime
+  finishedAt: DateTime
+  """
+  When the counters were observed; `null` for older workers.
+  """
+  observedAt: DateTime
+  """
+  `null` until the step knows its size, and for steps that are not
+  counted.
+  """
+  counts: MirrorRunStepCounts
+  """
+  Package archives the step copied into storage; `null` until it copies
+  one.
+  """
+  copied: MirrorRunCopyCounts
+}
+
+"""
+How far a counted step is, in the unit of its kind.
+"""
+type MirrorRunStepCounts {
+  total: Int!
+  """
+  Units finished without failing.
+  """
+  done: Int!
+  failed: Int!
+}
+
+"""
+What a mirror run step does, and the unit its counts are in.
+"""
+enum MirrorRunStepKind {
+  """
+  Fetching the upstream repodata. Counts subdirectories.
+  """
+  FETCH_REPODATA
+  """
+  Ingesting the repodata-patches package. Counts its new entries.
+  """
+  UPDATE_PATCHES
+  """
+  Updating regular packages: their metadata, and their archives when the
+  run stores them. Counts package names.
+  """
+  UPDATE_PACKAGES
+  """
+  Applying the channel's patches to entries already ingested. Not counted.
+  """
+  RECONCILE_PATCHES
+}
+
+"""
+Where a mirror run step is in its life.
+"""
+enum MirrorRunStepState {
+  PENDING
+  """
+  The step the run is in. On a job that is no longer active, the step
+  the run ended in without finishing it.
+  """
+  ACTIVE
+  DONE
+  """
+  Not part of this run, for example a channel without a patches package.
+  """
+  SKIPPED
+}
+
+type MirrorRunSummary {
+  subdirs: [String!]!
+  packagesTotal: Int!
+  packagesUpdated: Int!
+  packagesFailed: Int!
+  entriesUpdated: Int!
+  """
+  Entries whose repodata patches changed when the channel's patches were
+  reconciled after ingest.
+  """
+  patchedEntries: Int!
+  errors: [String!]!
+}
+
+"""
+Live state of the Temporal schedule that drives a mirror.
+"""
+enum MirrorScheduleState {
+  """
+  The mirror is disabled, has no cron expression, or its channel is
+  being deleted.
+  """
+  NOT_SCHEDULED
+  """
+  The schedule exists and will fire.
+  """
+  ACTIVE
+  """
+  The schedule exists but is paused in Temporal.
+  """
+  PAUSED
+  """
+  The configuration expects a schedule but Temporal has none, so
+  scheduled syncs do not run. Saving a configuration change or restarting
+  the backend recreates it.
+  """
+  MISSING
+  """
+  Temporal could not be queried.
+  """
+  UNAVAILABLE
+}
+
+type MirrorScheduleStatus {
+  state: MirrorScheduleState!
+  """
+  When the next scheduled run starts, if the schedule is active.
+  """
+  nextRunAt: DateTime
+  """
+  Operator note or error detail from Temporal.
+  """
+  note: String
 }
 
 """
@@ -1041,18 +2526,6 @@ type MonthlyDownloadCountObject {
 
 type Mutation {
   """
-  Create a new environment for the current user.
-  """
-  createEnvironment(name: String, summary: String! = "", platforms: [String!]!, request: SolveEnvironment!): EnvironmentVersion!
-  """
-  Updates an environment
-  """
-  updateEnvironment(owner: String!, name: String!, summary: String): Environment!
-  """
-  Creates a new environment version for an existing environment
-  """
-  createEnvironmentVersion(owner: String!, name: String!, platforms: [String!]!, request: SolveEnvironment!): EnvironmentVersion!
-  """
   Create a new API Key for the current user.
   """
   createApiKey(
@@ -1076,6 +2549,14 @@ type Mutation {
     The channel this api key is scoped to
     """
     channelName: String
+    """
+    Keep channel-wide read access while restricting package mutations to package names or glob-style patterns using * and ?
+    """
+    packagePatterns: [String!]
+    """
+    Additionally allow the key to add and remove trusted publishers (the channel:trusted-publishing scope). No access mode grants this implicitly; it must be requested explicitly here.
+    """
+    trustedPublishing: Boolean
   ): ApiKeyResult!
   """
   Revoke an api key for the current user.
@@ -1099,17 +2580,35 @@ type Mutation {
     name: String!
   ): Boolean!
   """
-  Create a new channel for the current user.
+  Create a new channel in the current user's namespace, or in a group
+  namespace the current user may administer.
   """
   createChannel(
     name: String!
+    namespace: String
     description: String
     isPublic: Boolean
     logo: String
     channelRelationBase: String
     channelRelationOverrides: String
     allowV3Uploads: Boolean
+    """
+    How the channel serves downloads. Only admins may set it; defaults to `channelOptions.downloadDelivery`.
+    """
+    downloadDelivery: DownloadDelivery
   ): ChannelResult!
+  """
+  Replace the channel's complete explicit-subdir detector configuration.
+  """
+  replaceChannelVirtualPackageDetectors(
+    channelName: String!
+    registrations: [VirtualPackageDetectorRegistrationInput!]!
+  ): ChannelVirtualPackageDetectorSettings!
+  """
+  Republish the current saved configuration without accepting a replacement
+  from a potentially stale browser. Workers read the saved metadata at publish time.
+  """
+  retryChannelVirtualPackageDetectorPublication(channelName: String!): ChannelVirtualPackageDetectorSettings!
   """
   Publish a CEP-6 notice for a channel.
   """
@@ -1135,6 +2634,21 @@ type Mutation {
   """
   deleteChannelNotice(channelName: String!, id: String!): Boolean!
   """
+  Apply the channel's noarch `<channel-name>-repodata-patches` package to
+  its repodata. Patch publishers need channel-management permission.
+  Disabling removes previously applied patches. Mirrored channels follow
+  their mirror configuration (`skipPatches`) instead.
+  """
+  setChannelRepodataPatching(name: String!, enabled: Boolean!): ChannelResult!
+  """
+  Make the channel's published files immutable: a file can no longer be
+  replaced by a force upload, and a deleted filename can only be uploaded
+  again with the same bytes. Turning it off needs a website session, so
+  a leaked API key cannot lift it. The channel's group can turn it on for
+  all of its channels regardless.
+  """
+  setChannelImmutablePackageFiles(name: String!, enabled: Boolean!): ChannelResult!
+  """
   Update a channel
   """
   updateChannel(
@@ -1147,17 +2661,28 @@ type Mutation {
     allowV3Uploads: Boolean
   ): ChannelResult!
   """
+  Set which credentials may upload to a channel. The channel's group
+  policy still applies when it is stricter. Requires permission to
+  manage the channel's trusted publishers and a website session.
+  """
+  setChannelUploadPolicy(name: String!, policy: UploadPolicy!): ChannelResult!
+  """
   Delete channel from the database
   """
-  deleteChannel(name: String!): ChannelResult!
+  deleteChannel(name: String!): DeleteChannelResult!
   """
   Add a channel_member
   """
-  addChannelMember(userName: String!, channelName: String!, role: ChannelMemberRole!): ChannelMember!
+  addChannelMember(userName: String!, channelName: String!, role: ChannelMemberRole!): DirectChannelMember!
   """
-  delete a channel_member
+  Remove a direct channel membership.
+
+  Direct Owner rows survive namespace moves. In a user namespace they are
+  the only visible owner, so they stay. In a group namespace the group's
+  Owners always own the channel through the namespace, so a group Owner
+  (or site admin) may drop a stale direct Owner row, including their own.
   """
-  deleteChannelMember(userName: String!, channelName: String!): ChannelMember!
+  deleteChannelMember(userName: String!, channelName: String!): DirectChannelMember!
   """
   Add a Github OIDC publisher to a channel
   """
@@ -1168,6 +2693,11 @@ type Mutation {
     workflowFilename: String!
     environment: String
     accessMode: ChannelAccessMode
+    packagePatterns: [String!]
+    """
+    The repository's numeric ID. Without one, the publisher is pinned to the repository of the first token it accepts.
+    """
+    repositoryId: String
   ): GithubPublisher!
   """
   Add a GitLab OIDC publisher to a channel
@@ -1179,11 +2709,22 @@ type Mutation {
     workflowFilepath: String!
     environment: String
     accessMode: ChannelAccessMode
+    packagePatterns: [String!]
+    """
+    The GitLab instance the project lives on; gitlab.com when omitted
+    """
+    instance: GitlabInstance
   ): GitlabPublisher!
   """
   Add a Google OIDC publisher to a channel
   """
-  addGoogleOidcPublisher(channelName: String!, email: String!, sub: String, accessMode: ChannelAccessMode): GooglePublisher!
+  addGoogleOidcPublisher(
+    channelName: String!
+    email: String!
+    sub: String
+    accessMode: ChannelAccessMode
+    packagePatterns: [String!]
+  ): GooglePublisher!
   """
   Delete an OIDC publisher by ID
   """
@@ -1255,14 +2796,38 @@ type Mutation {
     dryRunOptions: QuarantineDryRunOptions
   ): UpdateQuarantineResult!
   """
-  Transfer ownership of a channel to another user.
-  The new owner must already exist in the system.
-  If the new owner is already a member, their membership is upgraded to Owner.
-  The previous owner is demoted to Contributor.
-  Cannot be used on mirrored channels.
-  Admins can transfer any channel; regular users must be the channel owner.
+  Apply a reviewed move into a user or group namespace.
+
+  Site admins may apply any move. Other users must be direct Owners of the
+  source channel and own the target user or group namespace. The preview
+  token is a stale-state precondition, not a credential. Apply locks and
+  reloads authorization and affected state, re-runs billing admission and
+  quota projection, and writes the namespace, compatibility billing owner,
+  and primary changes in one caller-owned transaction. Direct channel
+  memberships are preserved.
   """
-  transferChannelOwnership(channelName: String!, newOwnerUsername: String!, makePrimary: Boolean! = false): ChannelResult!
+  applyChannelNamespaceMove(
+    """
+    The channel to move, as "namespace" or "namespace/name".
+    """
+    channel: String!
+    """
+    User or group name whose namespace the channel moves into.
+    """
+    targetNamespace: String!
+    """
+    Fingerprint returned by channelNamespaceMovePreview.
+    """
+    previewToken: String!
+    """
+    Whether the channel claims the target namespace's bare path.
+    """
+    makePrimary: Boolean! = false
+    """
+    Confirm demoting the target's existing primary channel to its scoped path.
+    """
+    replaceExistingPrimary: Boolean! = false
+  ): ChannelResult!
   """
   Select the channel that owns a namespace's bare path. Group namespaces
   require the group Owner, personal namespaces their user; site admins
@@ -1299,10 +2864,6 @@ type Mutation {
   """
   startBatchDeletePackages(channelName: String!, packageNames: [String!]!): BackgroundJob!
   """
-  Get current subscription details
-  """
-  mySubscription: SubscriptionDetails
-  """
   Confirm a pending plan change (user action from confirmation page).
   Executes the subscription update with the locked proration details.
   """
@@ -1315,6 +2876,98 @@ type Mutation {
   Update group metadata and visibility. Group Owners and site admins only.
   """
   updateGroup(name: String!, displayName: String, description: String, isPublic: Boolean): Group!
+  """
+  Require, or stop requiring, two-factor authentication for the group's
+  members. Group Owners and site admins only.
+
+  Members without a second factor keep their membership but hold no
+  role, so they cannot reach the group's private resources with any
+  credential, until they enroll. To keep an Owner from locking
+  themselves out, turning the requirement on needs the caller (when a
+  member) and at least one Owner to have a second factor already.
+  """
+  setGroupRequireTwoFactor(name: String!, required: Boolean!): Group!
+  """
+  Set which credentials may upload to every channel of the group.
+  Group Owners only, from a website session.
+  """
+  setGroupUploadPolicy(name: String!, policy: UploadPolicy!): Group!
+  """
+  Set which accounts' trusted publishers may publish to the group's
+  channels; an empty list allows any. Group Owners only, from a website
+  session.
+  """
+  setGroupAllowedPublishers(name: String!, publishers: [AllowedPublisherInput!]!): Group!
+  """
+  Make the published files of every channel in the group immutable (see
+  `setChannelImmutablePackageFiles`). Group Owners and site admins only;
+  turning it off needs a website session.
+  """
+  setGroupImmutablePackageFiles(name: String!, enabled: Boolean!): Group!
+  """
+  Delete an empty group. Group Owners and site admins only.
+
+  Stripe Customers and invoices are deliberately left untouched. The
+  local principal is removed only after every resource and in-flight
+  billing dependency has been checked under the owner lock.
+  """
+  deleteGroup(name: String!): DeleteGroupResult!
+  """
+  Add a group member. Group Owners and site admins only.
+  """
+  addGroupMember(groupName: String!, userName: String!, role: GroupMemberRole!): GroupMember!
+  """
+  Update a group member role. Group Owners and site admins only.
+  """
+  updateGroupMember(groupName: String!, userName: String!, role: GroupMemberRole!): GroupMember!
+  """
+  Delete a group member. Group Owners and site admins only.
+  """
+  deleteGroupMember(groupName: String!, userName: String!): GroupMember!
+  """
+  Allow or stop GitHub organization sync for a group. Site admins only,
+  while the feature is in its pilot. Stopping it disconnects every
+  organization, which removes the members the sync added.
+  """
+  setGroupGithubSyncAllowed(groupName: String!, allowed: Boolean!): Group!
+  """
+  Starts connecting a GitHub organization: returns the GitHub URL where
+  the Owner installs the prefix.dev App on the organization. GitHub
+  then redirects to the setup page, which calls
+  `completeGithubOrganizationConnect`.
+  """
+  startGithubOrganizationConnect(groupName: String!): String!
+  """
+  Finishes connecting a GitHub organization after GitHub redirected
+  back with the installation and the installing user's OAuth code.
+  Links the installation only when the same Owner started the connect,
+  the App is installed on an organization, and the person who installed
+  it is an owner of that organization.
+  """
+  completeGithubOrganizationConnect(state: UUID!, installationId: ID!, code: String!): Group!
+  """
+  Disconnects a GitHub organization. Synced members no other connected
+  organization covers are removed from the group; hand-managed members
+  and Owners stay.
+  """
+  disconnectGithubOrganization(groupName: String!, installationId: ID!): Group!
+  """
+  Turns auto-join on or off. Turning it on adds every member of the
+  connected organizations who linked GitHub; turning it off keeps
+  synced members as hand-managed members.
+  """
+  setGroupGithubAutoJoin(groupName: String!, enabled: Boolean!): Group!
+  """
+  Maps a GitHub team to the role its members get, or removes the
+  mapping when `role` is null. Teams grant at most Admin; Owners are
+  always managed by hand.
+  """
+  setGithubTeamRole(groupName: String!, installationId: ID!, teamId: ID!, role: GroupMemberRole): Group!
+  """
+  Relists the connected organizations' members from GitHub within a
+  minute, instead of waiting for the daily sync.
+  """
+  syncGithubOrganizations(groupName: String!): Group!
   """
   Seed all e2e test users in Kratos and the database.
   """
@@ -1330,6 +2983,33 @@ type Mutation {
   Release a previously acquired pool user, making it available for other workers.
   """
   e2eReleaseUser(username: String!): Boolean!
+  """
+  Request a background scan of package variants available without an upstream download.
+  """
+  checkMirrorCacheCoverage(channelName: String!): MirrorCacheCoverage!
+  """
+  Claims an unused package name in a community channel. With a
+  `workflow`, that GitHub Actions workflow can upload it through trusted
+  publishing; without one, the name is reserved until a workflow is
+  connected. Claiming a name you already hold adds another workflow.
+  """
+  claimCommunityPackage(
+    channelName: String!
+    packageName: String!
+    workflow: CommunityWorkflowInput
+  ): CommunityPackageClaim!
+  """
+  Releases a package name claimed in a community channel and
+  disconnects its workflows. The claimant can release their own claims;
+  anyone who manages the channel's trusted publishers can release any.
+  Packages already uploaded stay.
+  """
+  releaseCommunityPackageClaim(channelName: String!, packageName: String!): Boolean!
+  """
+  Stops a workflow from uploading a package name you claimed. The name
+  stays yours.
+  """
+  removeCommunityPackagePublisher(channelName: String!, packageName: String!, publisherId: UUID!): CommunityPackageClaim!
 }
 
 """
@@ -1425,6 +3105,10 @@ type Package {
   """
   description: String
   """
+  Archive metadata status for the latest variant.
+  """
+  archiveReadState: ArchiveReadState
+  """
   The latest date the an entry of the latest version was created
   """
   lastCreatedDate: DateTime
@@ -1434,12 +3118,14 @@ type Package {
   """
   totalSize: Int!
   """
-  retrieve unique versions for which download counts are available
+  Versions with downloads from anaconda.org, newest first.
   """
-  downloadCountVersions: [String!]
+  downloadCountVersions: [String!] @deprecated(reason: "Use `monthlyVersions(sources: [ANACONDA])`")
   """
   Retrieve download counts for given package
-  This information is obtained through the anaconda data
+  This information is obtained through the anaconda data, one count per
+  month. `python` is always null, and aggregating by `PYTHON` changes
+  nothing.
 
   `versions` selects which versions to report on. Passing the literal `*`
   sums the counts over every version and returns them as a single series
@@ -1447,7 +3133,7 @@ type Package {
   so any concrete versions passed alongside `*` are ignored; request those
   separately. Passing `null` reports on every version individually.
   """
-  downloadCounts(aggregateBy: [DownloadCountAggregate!], versions: [String!]): [DownloadCountObject!]
+  downloadCounts(aggregateBy: [DownloadCountAggregate!], versions: [String!]): [DownloadCountObject!] @deprecated(reason: "Use `monthlyCount(sources: [ANACONDA])`")
   """
   The version object for the latest visible version of this package — the
   highest version that still has at least one variant that is not hidden
@@ -1492,8 +3178,8 @@ type Package {
   """
   urls: [Url!]!
   """
-  Retrieve monthly download counts for given package
-  This data is calculated from the prefix.dev telemetry
+  Retrieve monthly download counts for given package, added together
+  over `sources`.
 
   `versions` selects which versions to report on. Passing the literal `*`
   sums the counts over every version and returns them as a single series
@@ -1506,15 +3192,16 @@ type Package {
     startDate: NaiveDate
     endDate: NaiveDate
     aggregateBy: [MonthlyDownloadCountAggregate!]
+    sources: [DownloadSource!]! = [PREFIX]
   ): [GroupedMonthlyCount!]!
   """
-  Retrieve what versions are available for monthly download counts
+  Versions with downloads in any of `sources`
   """
-  monthlyVersions: [String!]!
+  monthlyVersions(sources: [DownloadSource!]! = [PREFIX]): [String!]!
   """
-  Retrieve total count for given package
+  All-time downloads of the package, added together over `sources`
   """
-  totalCount: Int
+  totalCount(sources: [DownloadSource!]! = [PREFIX]): Int
   """
   Returns true if every non-hidden variant of `latestVersion` (the latest
   visible version) has an attestation, so the verified badge matches the
@@ -1533,8 +3220,77 @@ type Package {
   description of *what* the quarantine covers, and an `affectedCount`
   of how many of this package's variants the quarantine currently
   covers.
+  Who publishes this package: its community claim and the trusted
+  publishers that can upload it.
   """
+  publishing: PackagePublishing
   activeQuarantines: [PublicPackageQuarantine!]!
+}
+
+type PackageActivityActor {
+  kind: PackageActivityActorKind!
+  """
+  Username of the user actor, if any.
+  """
+  userUsername: String
+  """
+  Display label for the OIDC publisher (e.g. provider — github/gitlab/google), if any.
+  """
+  oidcPublisherProvider: String
+  """
+  Repository (`owner/name`) or GitLab project (`namespace/project`) of a
+  GitHub or GitLab trusted publisher.
+  """
+  oidcPublisherRepository: String
+  """
+  Workflow file of a GitHub or GitLab trusted publisher.
+  """
+  oidcPublisherWorkflow: String
+  """
+  API key id used to perform the action, if any. Site admins only.
+  """
+  apiKeyId: String
+}
+
+enum PackageActivityActorKind {
+  USER
+  OIDC_PUBLISHER
+  API_KEY
+  UNKNOWN
+}
+
+type PackageActivityEntry {
+  id: Int!
+  kind: PackageActivityKind!
+  message: String!
+  createdAt: DateTime!
+  packageId: Int
+  packageName: String
+  packageEntryId: Int
+  packageEntryFilename: String
+  platformName: String
+  actor: PackageActivityActor
+  channel: Channel!
+}
+
+enum PackageActivityKind {
+  PACKAGE_CREATED
+  PACKAGE_DELETED
+  ENTRY_CREATED
+  ENTRY_UPDATED
+  ENTRY_REMOVED
+}
+
+"""
+One page of a channel's activity, newest first. Paged by cursor instead of
+page number so no request counts or skips the channel's millions of rows.
+"""
+type PackageActivityPage {
+  entries: [PackageActivityEntry!]!
+  """
+  Pass as `cursor` to read the next older page; null on the last page.
+  """
+  nextCursor: String
 }
 
 """
@@ -1603,6 +3359,53 @@ type PackagePageResult {
   totalCount: Int!
 }
 
+"""
+A trusted publisher that can upload a package.
+"""
+type PackagePublisher {
+  id: UUID!
+  provider: PublisherProvider!
+  """
+  `owner/repository`, `namespace/project` or the service account email.
+  """
+  name: String!
+  """
+  The workflow or pipeline file; `None` for Google Cloud.
+  """
+  workflow: String
+  """
+  The environment or subject it must run in; empty accepts any.
+  """
+  environment: String!
+  access: PublisherAccess!
+}
+
+"""
+How a package is published.
+"""
+type PackagePublishing {
+  """
+  The community claim on the name, if it is claimed.
+  """
+  claim: PublishingClaim
+  """
+  Whether the current user manages the channel's trusted publishers.
+  """
+  viewerCanManagePublishers: Boolean!
+  """
+  The trusted publishers that can upload this package. Empty unless the
+  current user manages the channel's publishers or holds the claim;
+  claimants see only the publishers connected to their name.
+  """
+  publishers: [PackagePublisher!]!
+}
+
+type PackageUploadAuthentication {
+  kind: UploadAuthenticationKind!
+  recordedAt: DateTime!
+  publisher: UploadPublisher
+}
+
 type PackageVariant {
   filename: String!
   buildString: String!
@@ -1618,16 +3421,26 @@ type PackageVariant {
   rawIndex: JSON!
   rawAbout: JSON
   rawRunExports: JSON
+  """
+  Archive metadata status for this variant.
+  """
+  archiveReadState: ArchiveReadState
   size: Int
   md5: String
   sha256: String
+  """
+  How Prefix authenticated the upload of this exact package variant.
+  Repository Access details are immutable snapshots from upload time and
+  are not resolved through the channel's current configuration.
+  """
+  uploadAuthentication: PackageUploadAuthentication
   yankedReason: String
   hidden: Boolean!
   repoDataPatches: JSON
   attestations(limit: Int, page: Int): AttestationPageResult!
   """
   URL to fetch all attestations for this package variant as a JSON array.
-  Returns the URL to the `.v0.sigs` endpoint (e.g., `{channel}/{platform}/{filename}.v0.sigs`).
+  Returns the current attestation URL (e.g., `{channel}/{platform}/{filename}.sigs`).
   """
   attestationsUrl: String!
   """
@@ -1762,6 +3575,11 @@ type PendingPlanChangeDetails {
   targetPlanId: Int!
   targetBillingPeriod: String!
   expiresAt: DateTime!
+  """
+  The billing account the change applies to: the user whose personal
+  plan changes, or the group whose plan a group Owner is confirming.
+  """
+  account: Owner
   currentPlan: Plan
   targetPlan: Plan!
   """
@@ -1822,20 +3640,6 @@ type Plan {
   public, purchasable, or assigned.
   """
   missingQuotaKeys: [MissingQuotaKey!]!
-}
-
-"""
-Combined plan and usage information
-"""
-type PlanAndSubscription {
-  """
-  The user's current subscription (None if no subscription)
-  """
-  subscription: Subscription
-  """
-  Current usage statistics
-  """
-  usage: Usages!
 }
 
 """
@@ -1992,6 +3796,50 @@ interface Publisher {
   createdAt: DateTime!
   updatedAt: DateTime!
   accessMode: ChannelAccessMode!
+  packagePatterns: [String!]!
+}
+
+"""
+How a trusted publisher may upload a package.
+"""
+enum PublisherAccess {
+  """
+  Connected to the name through its community claim; the claimant can
+  disconnect it.
+  """
+  CLAIM
+  """
+  A channel grant naming this package, or a pattern matching it.
+  """
+  PACKAGES
+  """
+  A channel grant covering every package in the channel.
+  """
+  CHANNEL
+}
+
+"""
+The service a trusted publisher authenticates with.
+"""
+enum PublisherProvider {
+  GITHUB
+  GITLAB
+  GOOGLE
+}
+
+"""
+The community claim on a package name.
+"""
+type PublishingClaim {
+  """
+  The user who claimed the name; `None` once their account is deleted.
+  """
+  claimedBy: String
+  claimedAt: DateTime!
+  """
+  Whether the current user holds this claim.
+  """
+  viewerIsClaimant: Boolean!
 }
 
 type Quarantine {
@@ -2185,6 +4033,10 @@ The query root of Prefix.dev's GraphQL interface.
 """
 type Query {
   """
+  Supported explicit subdirs for channel registration metadata.
+  """
+  condaSubdirs: [String!]!
+  """
   Look up all channels
   """
   channels(filters: ChannelFilter, orderBy: ChannelOrderBy, limit: Int, page: Int): ChannelPageResult!
@@ -2192,7 +4044,45 @@ type Query {
   Look up a channel by its public reference ("namespace" or
   "namespace/name").
   """
-  channel(name: String!): Channel
+  channel(
+    name: String!
+    """
+    Also find a channel whose deletion is in progress. Admin-only.
+    """
+    includeDeleting: Boolean! = false
+  ): Channel
+  """
+  Report everything moving a channel into another namespace would do,
+  without changing anything.
+
+  Site admins may preview any move. Other users must be direct Owners of
+  the source channel and own the target user or group namespace. Covers all
+  four combinations of user- and group-backed namespaces. The answer
+  carries a `token` that apply revalidates against its preconditions.
+  Advisory usage, access, and derived-state outcomes are re-derived under
+  apply's transaction rather than fingerprinted.
+
+  Missing and inaccessible targets produce the same authorization error
+  for non-admins, so private namespace identities do not leak.
+  """
+  channelNamespaceMovePreview(
+    """
+    The channel to move, as "namespace" or "namespace/name".
+    """
+    channel: String!
+    """
+    User or group name whose namespace the channel would move into.
+    """
+    targetNamespace: String!
+    """
+    Whether the channel would claim the target namespace's bare path.
+    """
+    makePrimary: Boolean! = false
+    """
+    Confirm demoting the target's existing primary channel to its scoped path.
+    """
+    replaceExistingPrimary: Boolean! = false
+  ): ChannelNamespaceMovePreview!
   """
   Returns the distinct billing-owner names of all channels the current user can see.
   """
@@ -2271,39 +4161,35 @@ type Query {
   """
   user(login: String!): User
   """
-  Get all known users
+  Get all known users.
+
+  Filters and orderings over admin or billing data are rejected unless
+  the viewer is allowed to read that data.
   """
   users(filters: UserFilter, orderBy: UserOrderBy, limit: Int, page: Int): UserPageResult!
   """
-  Look up a group by name when the current subject may read it.
+  List groups the current credential may read. Site admins and machine
+  clients granted `group:members:read` list every group, public and
+  private; a machine client lacking that scope or grant gets an error,
+  never an empty page. Filters may further restrict the result, e.g. to
+  direct memberships, a given user's groups (`hasMember`, those callers
+  only), required capabilities, or `id > after` for keyset paging
+  ordered by `ID`.
   """
-  group(name: String!): Group
+  groups(filters: GroupFilter, orderBy: GroupOrderBy, limit: Int, page: Int): GroupPageResult!
   """
-  Look up an environment by owner and name
+  Look up a readable group by exactly one of its name or immutable ID.
   """
-  environment(owner: String!, name: String!): Environment
-  """
-  Look up an environment version by its id.
-  """
-  environmentVersion(id: String!): EnvironmentVersion
+  group(name: String, id: ID): Group
   """
   Get all api keys for the current user.
   """
   apiKeys: [ApiKeyResult!]!
   """
-  Get the current user's plan and usage statistics
-  """
-  planAndUsage: PlanAndSubscription!
-  """
   Get all publicly available plans with pricing
   should be used for displaying plans for upgrading in the UI
   """
   availablePlans: [PlanWithPricing!]!
-  """
-  Get the current user's pending plan change (if any).
-  Returns the most recent pending plan change for the authenticated user's owner.
-  """
-  myPendingPlanChange: PendingPlanChangeDetails
   """
   Get details of a pending plan change by token (for the confirmation
   page). Requires authentication — the caller must hold the billing
@@ -2312,10 +4198,40 @@ type Query {
   """
   pendingPlanChange(token: String!): PendingPlanChangeDetails
   """
+  Look up a billing account by its id.
+
+  Null for an id that does not exist and for one the caller may not act
+  on, without telling the two apart.
+  """
+  billingAccount(id: ID!): BillingAccount
+  """
   Get comprehensive channel analytics for tiering decisions.
   Admin-only endpoint.
   """
   channelAnalytics: ChannelAnalytics!
+  """
+  List `package_activity_log` entries for a channel, newest first.
+  Readable by those who can upload to the channel and by site admins;
+  only site admins see which API key made a change.
+
+  The `channelName` argument is required: the activity log is scoped per
+  channel. Filters are AND-combined; `createdAfter` is inclusive and
+  `createdBefore` exclusive. Pass the previous page's `nextCursor` as
+  `cursor` to read older entries.
+  """
+  packageActivityLog(
+    channelName: String!
+    kinds: [PackageActivityKind!]
+    platformName: String
+    actorKind: PackageActivityActorKind
+    includeSimulated: Boolean @deprecated(reason: "Ignored; simulated uploads are no longer supported.")
+    packageName: String
+    createdAfter: DateTime
+    createdBefore: DateTime
+    search: String
+    limit: Int
+    cursor: String
+  ): PackageActivityPage!
   """
   List all e2e pool users with their lock status.
   """
@@ -2330,6 +4246,20 @@ type Query {
   Kratos reservations remain authoritative when the name is claimed.
   """
   ownerNameAvailable(name: String!, flowId: String, allowCurrentUser: Boolean! = false): Boolean!
+  """
+  Mirroring capabilities available in this deployment, including for public readers.
+  """
+  channelMirroringPolicy: ChannelMirroringPolicy!
+  """
+  Every machine permission prefix.dev knows. Apps list the ones they may
+  be granted in their manifest; users can never grant them.
+  """
+  machinePermissions: [MachinePermission!]!
+  """
+  The machine client making this request. Null unless the request uses a
+  `client_credentials` access token.
+  """
+  machineClientViewer: MachineClientViewer
 }
 
 """
@@ -2352,28 +4282,140 @@ type Quota {
   scope: VisibilityType
 }
 
-scalar QuotaValue
+"""
+Complete forecast for every account affected by an operation.
+"""
+type QuotaForecast {
+  accounts: [QuotaForecastAccount!]!
+}
 
 """
-Different forms of descriptions of an environment.
+Forecast rows and account identity for one affected billing account.
 """
-input SolveEnvironment @oneOf {
+type QuotaForecastAccount {
+  account: Owner!
+  projections: [QuotaProjection!]!
+}
+
+"""
+One scoped quota projection under current and projected policy.
+"""
+type QuotaProjection {
+  limitEntity: LimitEntityType!
   """
-  Upload a file containing an environment description.
+  Null is the unqualified account-wide row; otherwise this is the row's
+  public/private visibility scope.
   """
-  file: Upload
+  scope: VisibilityType
+  currentUsage: Int!
+  projectedUsage: Int!
   """
-  A link pointing to a file containing an environment description
+  Whether the current policy explicitly configures this row.
   """
-  link: String
+  currentPolicyConfigured: Boolean!
   """
-  A yaml encoded Conda environment description
+  Whether the current policy explicitly makes this row unlimited.
   """
-  yaml: String
+  currentUnlimited: Boolean!
   """
-  Explicit environment description
+  Current policy's 100% limit; null for unlimited or not configured.
   """
-  env: EnvironmentRequest
+  currentSoftLimit: Int
+  """
+  Current policy's enforcement limit; null for unlimited or not configured.
+  """
+  currentHardLimit: Int
+  """
+  Whether the projected policy explicitly configures this row.
+  """
+  projectedPolicyConfigured: Boolean!
+  """
+  Whether the projected policy explicitly makes this row unlimited.
+  """
+  projectedUnlimited: Boolean!
+  """
+  Projected policy's 100% limit; null for unlimited or not configured.
+  """
+  projectedSoftLimit: Int
+  """
+  Projected policy's enforcement limit; null for unlimited or not configured.
+  """
+  projectedHardLimit: Int
+  exceedsCurrentSoftLimit: Boolean!
+  exceedsCurrentHardLimit: Boolean!
+  exceedsProjectedSoftLimit: Boolean!
+  exceedsProjectedHardLimit: Boolean!
+}
+
+scalar QuotaValue
+
+type SecurityEvent {
+  id: Int!
+  createdAt: DateTime!
+  """
+  The notification kind, such as `channel_visibility_changed`.
+  """
+  kind: String!
+  """
+  Who made the change. `None` for system changes and erased users.
+  """
+  actorId: UUID
+  """
+  The actor's username when the change was made.
+  """
+  actorUsername: String
+  """
+  The actor's username now; `None` once the account is erased.
+  """
+  actorCurrentUsername: String
+  """
+  The account the change is about, for account-level events.
+  """
+  userId: UUID
+  """
+  That account's username when the change was made.
+  """
+  username: String
+  """
+  That account's username now; `None` once the account is erased.
+  """
+  currentUsername: String
+  """
+  The channel the change is about; it may since have been deleted.
+  """
+  channelId: Int
+  """
+  The organization the change is about; it may since have been deleted.
+  """
+  groupId: Int
+  """
+  The notification's fields as they were emailed, including the names
+  of the channel, organization or members involved at the time.
+  """
+  details: JSON!
+}
+
+"""
+One page of the log, newest first. Paged by cursor so an entry never
+splits across pages and no request counts the whole log.
+"""
+type SecurityEventPage {
+  entries: [SecurityLogEntry!]!
+  """
+  Pass as `cursor` to read the next older page; null on the last page.
+  """
+  nextCursor: String
+}
+
+"""
+One line of the log: a single event, or a run of package file deletions
+by the same actor in the same channel, each within an hour of the next.
+"""
+type SecurityLogEntry {
+  """
+  Newest first; never empty.
+  """
+  events: [SecurityEvent!]!
 }
 
 """
@@ -2389,57 +4431,6 @@ input StringFilter {
   contains: String
 }
 
-type Subscription {
-  id: Int!
-  createdAt: DateTime!
-  ownerId: Int!
-  """
-  The plan this subscription is for
-  """
-  plan: Plan!
-}
-
-"""
-Detailed subscription information
-"""
-type SubscriptionDetails {
-  id: Int!
-  ownerId: Int!
-  planId: Int!
-  """
-  Status from Stripe (None if not a Stripe subscription)
-  """
-  status: SubscriptionStatusType
-  """
-  Billing period from Stripe (None if not a Stripe subscription)
-  """
-  billingPeriod: BillingPeriodType
-  """
-  Start of the current billing period (from Stripe)
-  """
-  currentPeriodStart: DateTime
-  """
-  End of the current billing period (from Stripe)
-  """
-  currentPeriodEnd: DateTime
-  """
-  Whether the subscription will cancel at period end (from Stripe)
-  """
-  cancelAtPeriodEnd: Boolean
-  """
-  The plan for this subscription
-  """
-  plan: Plan!
-  """
-  Current usage statistics
-  """
-  usage: Usages!
-  """
-  Channels owned by this subscription's owner.
-  """
-  channels: [Channel!]!
-}
-
 """
 Subscription status type for GraphQL
 """
@@ -2453,6 +4444,25 @@ enum SubscriptionStatusType {
   PAUSED
 }
 
+"""
+A subscription with billing details (for admin dashboard)
+"""
+type SubscriptionWithStripeDetails {
+  id: Int!
+  planId: Int!
+  planName: String!
+  """
+  The plan's name as shown to users.
+  """
+  planDisplayName: String!
+  createdAt: DateTime!
+  stripeSubscriptionId: String
+  stripeStatus: SubscriptionStatusType
+  stripeBillingPeriod: BillingPeriodType
+  stripeCancelAtPeriodEnd: Boolean
+  stripeCurrentPeriodEnd: DateTime
+}
+
 type TlogEntry {
   integratedTime: String
   logIndex: String
@@ -2462,6 +4472,18 @@ type TopDownloadCountObject {
   name: String!
   totalCount: Int!
 }
+
+"""
+A UUID is a unique 128-bit number, stored as 16 octets. UUIDs are parsed as
+Strings within GraphQL. UUIDs are used to assign unique identifiers to
+entities without requiring a central allocating authority.
+
+# References
+
+* [Wikipedia: Universally Unique Identifier](http://en.wikipedia.org/wiki/Universally_unique_identifier)
+* [RFC4122: A Universally Unique Identifier (UUID) URN Namespace](http://tools.ietf.org/html/rfc4122)
+"""
+scalar UUID
 
 type UpdateQuarantineDryRun {
   quarantineId: Int!
@@ -2501,10 +4523,42 @@ update would produce (added vs released).
 """
 union UpdateQuarantineResult = Quarantine | UpdateQuarantineDryRun
 
+enum UploadAuthenticationKind {
+  OIDC_PUBLISHER
+  API_KEY
+  USER
+  UNKNOWN
+}
+
 """
-A multipart file upload
+Which credentials may add packages to a channel.
 """
-scalar Upload
+enum UploadPolicy {
+  """
+  API keys, user logins and trusted publishers may upload.
+  """
+  ANY
+  """
+  Only trusted publishers may upload.
+  """
+  TRUSTED_PUBLISHING
+  """
+  Only trusted publishers may upload, and every upload carries a
+  sigstore attestation signed by that publisher.
+  """
+  TRUSTED_PUBLISHING_WITH_ATTESTATION
+}
+
+interface UploadPublisher {
+  kind: UploadPublisherKind!
+  claims: JSON!
+}
+
+enum UploadPublisherKind {
+  GITHUB
+  GITLAB
+  GOOGLE
+}
 
 type Url {
   """
@@ -2571,9 +4625,44 @@ type User implements Owner {
   """
   login: String!
   """
-  Returns all the environments owned by a user
+  URL of the user's public avatar image (GitHub avatar when the account is
+  linked to GitHub, otherwise Gravatar). Null when no identity data is
+  available. Gravatar responds 404 when no image is registered, so
+  clients should fall back to a placeholder on load error.
   """
-  environments(limit: Int, page: Int): EnvironmentPageResult!
+  avatarUrl(
+    """
+    Requested pixel size, clamped to 16–512
+    """
+    size: Int! = 80
+  ): String
+  """
+  Whether the user has a second factor (security key, authenticator app
+  or, when `passkeysAreSecondFactor`, a passkey). Readable by the user
+  themselves and site admins.
+  """
+  hasTwoFactor: Boolean!
+  """
+  Whether a passkey counts as a second factor on this deployment (Kratos
+  with the passkey AAL2 patch). Otherwise only security keys and
+  authenticator apps do. Readable by the user themselves and site admins.
+  """
+  passkeysAreSecondFactor: Boolean!
+  """
+  Whether the user is a site admin whose admin powers are suspended:
+  they have no second factor, or, asked about the current user, this
+  session did not sign in with it. Always false on deployments that do
+  not require two-factor authentication for admins. Readable by the user
+  themselves and site admins.
+  """
+  adminRequiresTwoFactor: Boolean!
+  """
+  Names of the groups the user belongs to that require two-factor
+  authentication while the user has none. The user holds no role in
+  them until they enroll. Readable by the user themselves and site
+  admins.
+  """
+  groupsRequiringTwoFactor: [String!]!
   """
   Returns channels where this user has a role.
 
@@ -2591,13 +4680,17 @@ type User implements Owner {
     limit: Int
     page: Int
   ): ChannelPageResult!
+  """
+  The user's billing account. Null for anyone but the user themself and
+  site admins, and for a user who has never had one.
+  """
+  billingAccount: BillingAccount
 }
 
 input UserFilter {
   or: [UserFilter!]
   and: [UserFilter!]
   login: StringFilter
-  isAdmin: Boolean
 }
 
 input UserOrderBy @oneOf {
@@ -2615,7 +4708,6 @@ Properties by which channel connections can be ordered.
 """
 enum UserOrderByFieldField {
   LOGIN
-  IS_ADMIN
 }
 
 """
@@ -2648,6 +4740,33 @@ type UserPageResult {
   The total number of items
   """
   totalCount: Int!
+}
+
+"""
+Eligibility for publication, not confirmation that a workflow has completed.
+"""
+enum VirtualPackageDetectorPublicationStatus {
+  ACTIVE
+  NO_USABLE_BUILD
+  UPSTREAM_MANAGED
+}
+
+type VirtualPackageDetectorRegistration {
+  subdir: String!
+  detector: String!
+  virtualPackages: [String!]!
+  status: VirtualPackageDetectorPublicationStatus!
+}
+
+input VirtualPackageDetectorRegistrationInput {
+  subdir: String!
+  detector: String!
+  virtualPackages: [String!]!
+}
+
+enum VirtualPackageDetectorSource {
+  LOCAL
+  UPSTREAM
 }
 
 """

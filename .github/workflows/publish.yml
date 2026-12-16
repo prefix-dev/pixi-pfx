@@ -74,9 +74,9 @@ jobs:
           - platform: linux-64
             runner: ubuntu-latest
           - platform: osx-64
-            runner: macos-14
+            runner: macos-15
           - platform: osx-arm64
-            runner: macos-14
+            runner: macos-15
           - platform: win-64
             runner: windows-latest
 
