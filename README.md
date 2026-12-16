@@ -130,6 +130,8 @@ pixi-pfx channel update my-channel --description "Updated" --public false
 pixi-pfx channel delete my-channel
 ```
 
+`delete` starts a background job and prints its id; follow it with `pixi-pfx job get <id> --wait`.
+
 On `create`, `--public` is a flag; on `update` it takes an explicit `true`/`false`, so you can turn
 visibility off again. Both commands also accept `--logo <URL>`, the CEP-0042 relations
 `--relation-base` / `--relation-overrides`, and `--allow-v3-uploads true|false` for packages that
@@ -147,9 +149,6 @@ pixi-pfx channel add-github-oidc my-channel --owner org --repo repo --workflow b
 pixi-pfx channel add-gitlab-oidc my-channel --namespace group --project proj --workflow .gitlab-ci.yml
 pixi-pfx channel add-google-oidc my-channel --email sa@project.iam.gserviceaccount.com
 pixi-pfx channel delete-oidc my-channel <publisher-id>
-
-# hand the channel to someone else
-pixi-pfx channel transfer my-channel new-owner
 ```
 
 The GitHub and GitLab publishers take an optional `--environment`; the Google publisher takes an

@@ -14,6 +14,7 @@ pub enum OutputKind {
     ChannelDetail,
     ChannelList,
     ChannelResult { action: &'static str },
+    ChannelDeletion,
     ChannelMember { action: &'static str },
     ChannelNotice,
     GithubPublisher,
@@ -87,6 +88,7 @@ pub fn format_human(output: &CommandOutput) -> String {
         OutputKind::ChannelDetail => format_channel_detail(&output.value),
         OutputKind::ChannelList => format_channel_list(&output.value),
         OutputKind::ChannelResult { action } => format_channel_result(&output.value, action),
+        OutputKind::ChannelDeletion => format_channel_deletion(&output.value),
         OutputKind::ChannelMember { action } => format_channel_member(&output.value, action),
         OutputKind::ChannelNotice => format_channel_notice(&output.value),
         OutputKind::GithubPublisher => format_github_publisher(&output.value),
@@ -387,6 +389,16 @@ fn format_channel_list(v: &Value) -> String {
 
 fn format_channel_result(v: &Value, action: &str) -> String {
     format!("Channel '{}' {}.\n", sv(v, "name"), action)
+}
+
+fn format_channel_deletion(v: &Value) -> String {
+    format!(
+        "Channel '{}' deletion started (job {}).\n",
+        sv(v, "name"),
+        v.get("background_job")
+            .map(|job| sv(job, "id"))
+            .unwrap_or_default(),
+    )
 }
 
 fn format_channel_member(v: &Value, action: &str) -> String {

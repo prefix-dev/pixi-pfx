@@ -240,13 +240,6 @@ pub enum ChannelCommand {
         /// Publisher ID
         id: String,
     },
-    /// Transfer channel ownership to another user
-    Transfer {
-        /// Channel name
-        channel: String,
-        /// New owner username
-        new_owner: String,
-    },
 }
 
 // ── Package Commands ────────────────────────────────────────────────────────

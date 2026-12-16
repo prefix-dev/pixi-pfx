@@ -390,6 +390,7 @@ pub enum BackgroundJobStatus {
     Completed,
     CompletedWithErrors,
     Failed,
+    Skipped,
 }
 
 #[derive(cynic::Enum, Debug, Clone, Copy, PartialEq, Eq)]
@@ -397,6 +398,8 @@ pub enum BackgroundJobStatus {
 pub enum BackgroundJobType {
     BatchDeletePackages,
     CopyPackagesFromUrl,
+    MirrorChannel,
+    DeleteChannel,
 }
 
 #[derive(cynic::QueryFragment, Debug, Clone, Serialize)]

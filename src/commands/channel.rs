@@ -184,7 +184,7 @@ pub async fn handle(client: &PrefixClient, command: &ChannelCommand) -> Result<V
         ChannelCommand::Delete { name } => {
             let op = DeleteChannelMutation::build(DeleteChannelVars { name: name.clone() });
             let data = client.execute(op).await?;
-            Ok(serde_json::to_value(data.delete_channel.channel)?)
+            Ok(serde_json::to_value(data.delete_channel)?)
         }
 
         ChannelCommand::AddMember {
@@ -277,17 +277,6 @@ pub async fn handle(client: &PrefixClient, command: &ChannelCommand) -> Result<V
             });
             let data = client.execute(op).await?;
             Ok(serde_json::to_value(data.delete_oidc_publisher)?)
-        }
-
-        ChannelCommand::Transfer { channel, new_owner } => {
-            let op = TransferChannelMutation::build(TransferChannelVars {
-                channel_name: channel.clone(),
-                new_owner_username: new_owner.clone(),
-            });
-            let data = client.execute(op).await?;
-            Ok(serde_json::to_value(
-                data.transfer_channel_ownership.channel,
-            )?)
         }
     }
 }

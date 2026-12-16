@@ -1,6 +1,7 @@
 use serde::Serialize;
 
 use super::common::*;
+use super::package::BackgroundJob;
 #[allow(unused_imports)]
 use crate::schema;
 
@@ -71,11 +72,51 @@ pub struct ChannelResult {
 
 #[derive(cynic::QueryFragment, Debug, Clone, Serialize)]
 #[cynic(schema_path = "schema.graphql")]
-pub struct ChannelMember {
-    pub username: String,
+pub struct DeleteChannelResult {
+    #[serde(flatten)]
+    pub channel: ChannelMutationResult,
+    pub background_job: BackgroundJob,
+}
+
+#[derive(cynic::QueryFragment, Debug, Clone, Serialize)]
+#[cynic(schema_path = "schema.graphql")]
+#[serde(into = "MemberOutput")]
+pub struct DirectChannelMember {
+    pub user: UserLogin,
     pub channel: ChannelNameOnly,
     pub role: ChannelMemberRole,
-    pub is_owner: bool,
+}
+
+/// Output shape of a channel member, kept flat and independent of how the API nests the user.
+#[derive(Serialize)]
+pub struct MemberOutput {
+    username: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    channel: Option<ChannelNameOnly>,
+    role: ChannelMemberRole,
+    is_owner: bool,
+}
+
+impl From<DirectChannelMember> for MemberOutput {
+    fn from(member: DirectChannelMember) -> Self {
+        Self {
+            username: member.user.login,
+            channel: Some(member.channel),
+            role: member.role,
+            is_owner: member.role == ChannelMemberRole::Owner,
+        }
+    }
+}
+
+impl From<ChannelMemberInfo> for MemberOutput {
+    fn from(member: ChannelMemberInfo) -> Self {
+        Self {
+            username: member.user.login,
+            channel: None,
+            role: member.role,
+            is_owner: member.role == ChannelMemberRole::Owner,
+        }
+    }
 }
 
 #[derive(cynic::Enum, Debug, Clone, Copy, PartialEq, Eq)]
@@ -100,10 +141,10 @@ pub struct ChannelNotice {
 
 #[derive(cynic::QueryFragment, Debug, Clone, Serialize)]
 #[cynic(schema_path = "schema.graphql", graphql_type = "ChannelMember")]
+#[serde(into = "MemberOutput")]
 pub struct ChannelMemberInfo {
-    pub username: String,
+    pub user: UserLogin,
     pub role: ChannelMemberRole,
-    pub is_owner: bool,
 }
 
 #[derive(cynic::InlineFragments, Debug, Clone, Serialize)]
@@ -273,7 +314,7 @@ pub struct DeleteChannelVars {
 )]
 pub struct DeleteChannelMutation {
     #[arguments(name: $name)]
-    pub delete_channel: ChannelResult,
+    pub delete_channel: DeleteChannelResult,
 }
 
 #[derive(cynic::QueryVariables)]
@@ -291,7 +332,7 @@ pub struct AddChannelMemberVars {
 )]
 pub struct AddChannelMemberMutation {
     #[arguments(userName: $user_name, channelName: $channel_name, role: $role)]
-    pub add_channel_member: ChannelMember,
+    pub add_channel_member: DirectChannelMember,
 }
 
 #[derive(cynic::QueryVariables)]
@@ -308,7 +349,7 @@ pub struct DeleteChannelMemberVars {
 )]
 pub struct DeleteChannelMemberMutation {
     #[arguments(userName: $user_name, channelName: $channel_name)]
-    pub delete_channel_member: ChannelMember,
+    pub delete_channel_member: DirectChannelMember,
 }
 
 #[derive(cynic::QueryVariables)]
@@ -404,23 +445,6 @@ pub struct DeleteOidcMutation {
 }
 
 #[derive(cynic::QueryVariables)]
-pub struct TransferChannelVars {
-    pub channel_name: String,
-    pub new_owner_username: String,
-}
-
-#[derive(cynic::QueryFragment, Debug, Serialize)]
-#[cynic(
-    schema_path = "schema.graphql",
-    graphql_type = "Mutation",
-    variables = "TransferChannelVars"
-)]
-pub struct TransferChannelMutation {
-    #[arguments(channelName: $channel_name, newOwnerUsername: $new_owner_username)]
-    pub transfer_channel_ownership: ChannelResult,
-}
-
-#[derive(cynic::QueryVariables)]
 pub struct UpsertChannelNoticeVars {
     pub channel_name: String,
     pub id: String,
@@ -466,4 +490,38 @@ pub struct DeleteChannelNoticeVars {
 pub struct DeleteChannelNoticeMutation {
     #[arguments(channelName: $channel_name, id: $id)]
     pub delete_channel_notice: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn member_output_is_flat() {
+        let member = DirectChannelMember {
+            user: UserLogin {
+                login: "alice".to_string(),
+            },
+            channel: ChannelNameOnly {
+                name: "my-channel".to_string(),
+            },
+            role: ChannelMemberRole::Owner,
+        };
+        let value = serde_json::to_value(member).unwrap();
+        assert_eq!(value["username"], "alice");
+        assert_eq!(value["channel"]["name"], "my-channel");
+        assert_eq!(value["is_owner"], true);
+        assert!(value.get("user").is_none());
+
+        let info = ChannelMemberInfo {
+            user: UserLogin {
+                login: "bob".to_string(),
+            },
+            role: ChannelMemberRole::Viewer,
+        };
+        let value = serde_json::to_value(info).unwrap();
+        assert_eq!(value["username"], "bob");
+        assert_eq!(value["is_owner"], false);
+        assert!(value.get("channel").is_none());
+    }
 }
